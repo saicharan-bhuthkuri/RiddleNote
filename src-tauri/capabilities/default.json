@@ -9,9 +9,10 @@
     {
       "identifier": "opener:allow-open-path",
       "allow": [
-        { "path": "**" },
-        { "path": "/**" },
-        { "path": "$HOME/**" }
+        { "path": "$HOME/**" },
+        { "path": "$DOCUMENT/**" },
+        { "path": "$DESKTOP/**" },
+        { "path": "$DOWNLOAD/**" }
       ]
     },
     "dialog:default",

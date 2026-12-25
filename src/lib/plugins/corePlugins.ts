@@ -114,32 +114,42 @@ export const CORE_PLUGINS: PluginManifest[] = [
       },
     ],
     codeBlocks: ["excalidraw"],
+    // Avoid evicting the 8.1 MB Excalidraw bundle after 30 s idle on mobile.
+    idleUnloadMs: 10 * 60 * 1000,
     load: async () => {
       const bust = import.meta.env.DEV ? `?t=${Date.now()}` : "";
       await ensureStaticPluginStyle("excalidraw", `/plugins/excalidraw/styles.css${bust}`);
-      const res = await fetch(`/plugins/excalidraw/main.js${bust}`, {
-        cache: import.meta.env.DEV ? "no-store" : "default",
-      });
-      if (!res.ok) throw new Error(`Failed to fetch Excalidraw bundle (${res.status})`);
-      const code = await res.text();
-      const blob = new Blob([code], { type: "application/javascript" });
-      const blobUrl = URL.createObjectURL(blob);
-      try {
-        const mod = (await import(/* @vite-ignore */ blobUrl)) as {
+      const url = `/plugins/excalidraw/main.js${bust}`;
+      let mod: { default?: PluginModule } & PluginModule;
+      if (import.meta.env.DEV) {
+        const res = await fetch(url, { cache: "no-store" });
+        if (!res.ok) throw new Error(`Failed to fetch Excalidraw bundle (${res.status})`);
+        const code = await res.text();
+        const blob = new Blob([code], { type: "application/javascript" });
+        const blobUrl = URL.createObjectURL(blob);
+        try {
+          mod = (await import(/* @vite-ignore */ blobUrl)) as {
+            default?: PluginModule;
+          } & PluginModule;
+        } finally {
+          URL.revokeObjectURL(blobUrl);
+        }
+      } else {
+        // Direct ES module import in production eliminates 2x-3x Blob RAM spikes
+        // and lets WebView2 / Android System WebView cache compiled bytecode.
+        mod = (await import(/* @vite-ignore */ url)) as {
           default?: PluginModule;
         } & PluginModule;
-        const resolved = mod.default ?? mod;
-        const origDeactivate = resolved.deactivate;
-        return {
-          ...resolved,
-          deactivate: async () => {
-            removeStaticPluginStyle("excalidraw");
-            await origDeactivate?.();
-          },
-        };
-      } finally {
-        URL.revokeObjectURL(blobUrl);
       }
+      const resolved = mod.default ?? mod;
+      const origDeactivate = resolved.deactivate;
+      return {
+        ...resolved,
+        deactivate: async () => {
+          removeStaticPluginStyle("excalidraw");
+          await origDeactivate?.();
+        },
+      };
     },
   },
   {

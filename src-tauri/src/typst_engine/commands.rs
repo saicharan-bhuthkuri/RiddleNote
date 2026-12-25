@@ -365,7 +365,24 @@ pub async fn typst_export_svg(
 
     let page_count = svgs.len();
     let mut written = Vec::new();
-    if out_path.starts_with("content://") || svgs.len() <= 1 {
+    if out_path.starts_with("content://") && svgs.len() > 1 {
+        // Combine multi-page SVGs vertically into one document so pages 2..N are not dropped on Android.
+        let mut combined = String::from("<svg xmlns=\"http://www.w3.org/2000/svg\">\n");
+        let mut y_offset = 0f64;
+        for svg in &svgs {
+            let h = svg
+                .split("height=\"")
+                .nth(1)
+                .and_then(|s| s.split('"').next())
+                .and_then(|s| s.trim_end_matches("pt").trim_end_matches("px").parse::<f64>().ok())
+                .unwrap_or(842.0);
+            combined.push_str(&format!("<g transform=\"translate(0,{y_offset})\">{svg}</g>\n"));
+            y_offset += h + 16.0;
+        }
+        combined.push_str("</svg>");
+        let saved = write_export_bytes(&app, &out_path, combined.as_bytes())?;
+        written.push(saved);
+    } else if out_path.starts_with("content://") || svgs.len() <= 1 {
         let svg = svgs.into_iter().next().unwrap_or_default();
         let saved = write_export_bytes(&app, &out_path, svg.as_bytes())?;
         written.push(saved);
@@ -474,26 +491,31 @@ pub async fn typst_init_template(
         let manifest_str = fs::read_to_string(pkg_dir.join("typst.toml"))
             .map_err(|e| format!("Missing typst.toml in {full_spec}: {e}"))?;
         let (tpl_path, entrypoint) = parse_template_manifest(&manifest_str);
-        let tpl_src = pkg_dir.join(&tpl_path);
-        if !tpl_src.is_dir() {
-            return Err(format!("Package {full_spec} does not provide a template directory"));
+        let safe_tpl_rel = riddlenote_sync::RelPath::parse(&tpl_path)
+            .map_err(|_| format!("Invalid template path in {full_spec}: {tpl_path}"))?;
+        let tpl_src = safe_tpl_rel.join_onto(pkg_dir);
+        let canon_pkg = pkg_dir.canonicalize().map_err(|e| e.to_string())?;
+        let canon_tpl = tpl_src.canonicalize().map_err(|e| e.to_string())?;
+        if !canon_tpl.starts_with(&canon_pkg) || !canon_tpl.is_dir() {
+            return Err(format!("Package {full_spec} does not provide a valid template directory"));
         }
 
-        let dir_rel = target_dir
-            .map(|d| d.trim().trim_matches('/').replace('\\', "/"))
+        let dir_rel_raw = target_dir
+            .map(|d| riddlenote_sync::clean_rel(d.trim()))
             .filter(|d| !d.is_empty())
             .unwrap_or_else(|| full_spec.name.to_string());
-        if dir_rel.contains("..") {
-            return Err("Invalid target directory".to_string());
-        }
-        let dest_dir = std::path::Path::new(&vault_path).join(&dir_rel);
+        let dir_rel = riddlenote_sync::RelPath::parse(&dir_rel_raw)
+            .map_err(|e| format!("Invalid target directory: {e}"))?;
+        let entry_rel_safe = riddlenote_sync::RelPath::parse(&entrypoint)
+            .map_err(|e| format!("Invalid template entrypoint: {e}"))?;
+        let dest_dir = crate::vault::resolve_scoped_path(&vault_path, dir_rel.as_str())?;
         if dest_dir.exists() {
-            return Err(format!("Directory '{dir_rel}' already exists"));
+            return Err(format!("Directory '{}' already exists", dir_rel.as_str()));
         }
-        copy_dir_recursive(&tpl_src, &dest_dir)?;
-        let entry_rel = format!("{dir_rel}/{}", entrypoint.trim_start_matches('/'));
+        copy_dir_recursive(&canon_tpl, &dest_dir)?;
+        let entry_rel = format!("{}/{}", dir_rel.as_str(), entry_rel_safe.as_str());
         Ok(TypstInitResult {
-            dir: dir_rel,
+            dir: dir_rel.to_string(),
             entrypoint: entry_rel,
         })
     })

@@ -334,38 +334,76 @@ export function containsHtmlIsolationTags(html: string): boolean {
   return /<(?:html|style|script)\b/i.test(html);
 }
 
+const BLOCKED_TAGS = new Set([
+  "script",
+  "iframe",
+  "object",
+  "embed",
+  "applet",
+  "meta",
+  "base",
+  "link",
+  "foreignobject",
+]);
+
+const URL_ATTRS = new Set(["href", "src", "action", "formaction", "xlink:href", "srcset"]);
+const DANGEROUS_URL_RE = /^(javascript|vbscript|data\s*:\s*text\/html)/i;
+
 export function sanitizeHtmlForNoJs(html: string): {
   html: string;
   hadBlockedJs: boolean;
 } {
   let hadBlockedJs = false;
+  if (typeof DOMParser !== "undefined") {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(`<div>${html}</div>`, "text/html");
+    const container = doc.body.firstElementChild;
+    if (!container) return { html: "", hadBlockedJs: false };
+
+    const walk = (el: Element) => {
+      const children = Array.from(el.children);
+      for (const child of children) {
+        const tag = child.tagName.toLowerCase();
+        if (BLOCKED_TAGS.has(tag) || tag === "animate" || tag === "set") {
+          hadBlockedJs = true;
+          child.remove();
+          continue;
+        }
+        for (const attr of Array.from(child.attributes)) {
+          const name = attr.name.toLowerCase();
+          if (name.startsWith("on") || name === "srcdoc") {
+            hadBlockedJs = true;
+            child.removeAttribute(attr.name);
+            continue;
+          }
+          if (URL_ATTRS.has(name)) {
+            const val = attr.value.replace(/[\s\u0000-\u001f]+/g, "");
+            if (DANGEROUS_URL_RE.test(val)) {
+              hadBlockedJs = true;
+              child.setAttribute(attr.name, "#");
+            }
+          }
+        }
+        walk(child);
+      }
+    };
+    walk(container);
+    return { html: container.innerHTML, hadBlockedJs };
+  }
+
   let out = html.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, () => {
     hadBlockedJs = true;
     return "";
   });
-  out = out.replace(/<script\b[^>]*\/?>/gi, () => {
+  out = out.replace(/<(script|iframe|object|embed|meta|base|link)\b[^>]*\/?>/gi, () => {
     hadBlockedJs = true;
     return "";
   });
   out = out.replace(
-    /<([a-zA-Z][a-zA-Z0-9-]*)(\s[^>]*?)(\/?)>/g,
-    (full, tag: string, attrs: string, closeSlash: string) => {
-      let nextAttrs = attrs.replace(
-        /\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi,
-        () => {
-          hadBlockedJs = true;
-          return "";
-        }
-      );
-      nextAttrs = nextAttrs.replace(
-        /(\s+(?:href|src|action|formaction)\s*=\s*)(?:"\s*javascript:[^"]*"|'\s*javascript:[^']*'|javascript:[^\s>]+)/gi,
-        (_m, prefix: string) => {
-          hadBlockedJs = true;
-          return `${prefix}"#"`;
-        }
-      );
-      if (nextAttrs === attrs) return full;
-      return `<${tag}${nextAttrs}${closeSlash}>`;
+    /[\s/"']on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi,
+    () => {
+      hadBlockedJs = true;
+      return " ";
     }
   );
   return { html: out, hadBlockedJs };

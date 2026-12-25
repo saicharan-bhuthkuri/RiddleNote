@@ -142,6 +142,7 @@
     upsertPresence,
   } from "$lib/collab/collab.svelte";
   import { collabAckDiskSaved } from "$lib/api/collab";
+  import { joinVaultPath, pathsEqual, syncFlushCoordinator, validateRelPath } from "$lib/sync";
   import { TabSaveState } from "$lib/workspace/tabSaveState";
   import ShareModal from "./ShareModal.svelte";
   import { clampFixedMenu } from "$lib/utils/clampMenu";
@@ -1096,22 +1097,22 @@
   });
 
   $effect(() => {
-    // Flush the debounced layout save when the window goes away.
-    const flush = () => saveLayoutToBrowser();
+    // Register dirty-tab + layout persistence with the unified sync flush
+    // coordinator so edits survive window close, tab reload, and mobile backgrounding.
+    const unregisterFlush = syncFlushCoordinator.register(async () => {
+      await persistWorkspaceBeforeLeave();
+    });
+    const detachLifecycle = syncFlushCoordinator.attachLifecycleListeners();
     const onVisibilityChange = () => {
-      if (document.visibilityState === "hidden") {
-        flush();
-      } else if (document.visibilityState === "visible" && vaultPath) {
+      if (document.visibilityState === "visible" && vaultPath) {
         scheduleTreeRefresh();
         scheduleTabReload();
       }
     };
-    window.addEventListener("beforeunload", flush);
-    window.addEventListener("pagehide", flush);
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
-      window.removeEventListener("beforeunload", flush);
-      window.removeEventListener("pagehide", flush);
+      unregisterFlush();
+      detachLifecycle();
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   });
@@ -1520,11 +1521,10 @@
     }>("vault-fs-renamed", (event) => {
       const payload = event.payload;
       if (!payload || !Array.isArray(payload.renames)) return;
-      const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "");
       if (
         payload.vaultPath &&
         vaultPath &&
-        norm(payload.vaultPath) !== norm(vaultPath)
+        !pathsEqual(payload.vaultPath, vaultPath)
       ) {
         return;
       }
@@ -1644,7 +1644,9 @@
     try {
       const initialUrls = await getDeepLinkUrls();
       if (initialUrls?.length) handleInviteUrls(initialUrls);
-      await onOpenUrl(handleInviteUrls);
+      const unlistenUrl = await onOpenUrl(handleInviteUrls);
+      if (workspaceDestroyed) unlistenUrl();
+      else unlistenOpenUrl = unlistenUrl;
     } catch {
       // Deep-link listener unavailable in plain browser dev mode.
     }
@@ -1664,7 +1666,7 @@
         }
       }
     );
-    const unlistenRevoked = await listen<{
+    const revokedUnlisten = await listen<{
       shareId: string;
       shareName: string;
       ownerName: string;
@@ -1679,6 +1681,8 @@
         );
       }
     });
+    if (workspaceDestroyed) revokedUnlisten();
+    else unlistenCollabRevoked = revokedUnlisten;
     unlistenCollabPresence = await listen<{
       shareId: string;
       relPath: string;
@@ -1931,10 +1935,13 @@
     }
   }
 
+  let workspaceDestroyed = false;
   let unlistenVaultEvents: (() => void) | null = null;
   let unlistenVaultRenames: (() => void) | null = null;
   let unlistenAssetEvents: (() => void) | null = null;
+  let unlistenOpenUrl: (() => void) | null = null;
   let unlistenCollabEvents: (() => void) | null = null;
+  let unlistenCollabRevoked: (() => void) | null = null;
   let unlistenCollabPresence: (() => void) | null = null;
   let unlistenCollabJoin: (() => void) | null = null;
   let unlistenCollabSync: (() => void) | null = null;
@@ -1961,16 +1968,21 @@
   });
 
   onDestroy(() => {
+    workspaceDestroyed = true;
     if (getActiveVaultIndex() === index) setActiveVaultIndex(null);
-    saveLayoutToBrowser();
+    void persistWorkspaceBeforeLeave();
     unlistenVaultEvents?.();
     unlistenVaultEvents = null;
     unlistenVaultRenames?.();
     unlistenVaultRenames = null;
     unlistenAssetEvents?.();
     unlistenAssetEvents = null;
+    unlistenOpenUrl?.();
+    unlistenOpenUrl = null;
     unlistenCollabEvents?.();
     unlistenCollabEvents = null;
+    unlistenCollabRevoked?.();
+    unlistenCollabRevoked = null;
     unlistenCollabPresence?.();
     unlistenCollabPresence = null;
     unlistenCollabJoin?.();
@@ -3387,11 +3399,13 @@
       dropTarget = null;
       return;
     }
-    if (payload.type === "enter" && dragDropScaleFactor === 1) {
+    if (payload.type === "enter") {
+      // Refresh DPI scale factor on every drag enter so multi-monitor Windows
+      // setups (e.g. 150% <-> 100%) hit the right explorer folder.
       try {
         dragDropScaleFactor = await getCurrentWindow().scaleFactor();
       } catch {
-        // keep 1
+        // keep previous scale factor
       }
     }
     const dir = dropDirAtPosition(payload.position);
@@ -3734,14 +3748,24 @@
     if (!oldRel || !trimmed) return;
     const parts = oldRel.split("/");
     parts[parts.length - 1] = trimmed;
-    const newRel = parts.join("/");
+    let newRel: string;
+    try {
+      newRel = validateRelPath(parts.join("/"));
+    } catch (err) {
+      statusMsg = `Invalid filename: ${String(err)}`;
+      return;
+    }
     if (newRel === oldRel) return;
-    await renameVaultEntry(vaultPath, oldRel, newRel);
-    void emitPluginEvent("file:renamed", { vaultPath, oldRel, newRel });
-    applyPathRemapping([{ oldRel, newRel }]);
-    await refreshTree();
-    statusMsg = `Renamed to ${newRel}`;
-    void handlePostRenameLinks(oldRel, newRel);
+    try {
+      await renameVaultEntry(vaultPath, oldRel, newRel);
+      void emitPluginEvent("file:renamed", { vaultPath, oldRel, newRel });
+      applyPathRemapping([{ oldRel, newRel }]);
+      await refreshTree();
+      statusMsg = `Renamed to ${newRel}`;
+      void handlePostRenameLinks(oldRel, newRel);
+    } catch (err) {
+      statusMsg = `Rename failed: ${String(err)}`;
+    }
   }
 
   async function renameNoteTitle(oldRel: string, nextTitle: string) {
@@ -3793,7 +3817,7 @@
     fileCtxMenu = null;
     emptyExplorerCtxMenu = null;
     if (!vaultPath || copiedExplorerPaths.length === 0) return;
-    const sources = copiedExplorerPaths.map((rel) => `${vaultPath}/${rel}`);
+    const sources = copiedExplorerPaths.map((rel) => joinVaultPath(vaultPath, rel));
     try {
       const copied = await copyExternalFilesToVault(vaultPath, sources, destDir);
       await finishImport(copied, destDir);

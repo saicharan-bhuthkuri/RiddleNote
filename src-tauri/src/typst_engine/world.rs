@@ -329,9 +329,7 @@ fn base_font_store() -> Arc<FontStore> {
 
 pub(crate) struct RiddlenoteWorld {
     library: typst::utils::LazyHash<Library>,
-    base_fonts: Arc<FontStore>,
-    vault_fonts: Option<FontStore>,
-    vault_font_count: usize,
+    fonts: Arc<FontStore>,
     files: FileStore<VaultFileLoader>,
     main: FileId,
     now: Time,
@@ -355,29 +353,31 @@ impl RiddlenoteWorld {
         app: Option<AppHandle>,
     ) -> Result<Self, String> {
         let vault_root = fs::canonicalize(vault_path).map_err(|e| e.to_string())?;
-        let norm_rel = rel_path.trim_start_matches('/').replace('\\', "/");
-        if norm_rel.is_empty() || norm_rel.contains("..") {
-            return Err("Invalid Typst path".to_string());
-        }
-        let vpath = VirtualPath::new(&norm_rel).map_err(|e| format!("{e:?}"))?;
+        let rel = riddlenote_sync::RelPath::parse(rel_path)
+            .map_err(|e| format!("Invalid Typst path: {e}"))?;
+        let norm_rel = rel.as_str();
+        let vpath = VirtualPath::new(norm_rel).map_err(|e| format!("{e:?}"))?;
         let main = FileId::new(RootedPath::new(VirtualRoot::Project, vpath));
 
-        let base_fonts = base_font_store();
+        // Build a single coherent FontStore when vault fonts exist so `World::book()`
+        // and `World::font(index)` always agree (fixes vault fonts hijacking indices
+        // 0..vault_font_count in base_fonts).
         let fonts_dir = vault_root.join(".riddlenote").join("fonts");
-        let (vault_fonts, vault_font_count) = if fonts_dir.is_dir() {
-            let mut vf = FontStore::new();
-            let mut count = 0usize;
-            for entry in scan(&fonts_dir) {
-                vf.push(entry);
-                count += 1;
-            }
-            if count > 0 {
-                (Some(vf), count)
+        let fonts = if fonts_dir.is_dir() {
+            let entries: Vec<_> = scan(&fonts_dir).collect();
+            if entries.is_empty() {
+                base_font_store()
             } else {
-                (None, 0)
+                let mut store = FontStore::new();
+                store.extend(embedded_fonts());
+                store.extend(system());
+                for entry in entries {
+                    store.push(entry);
+                }
+                Arc::new(store)
             }
         } else {
-            (None, 0)
+            base_font_store()
         };
 
         let loader = VaultFileLoader {
@@ -391,9 +391,7 @@ impl RiddlenoteWorld {
 
         Ok(Self {
             library: typst::utils::LazyHash::new(Library::default()),
-            base_fonts,
-            vault_fonts,
-            vault_font_count,
+            fonts,
             files: FileStore::new(loader),
             main,
             now: Time::system(),
@@ -415,12 +413,7 @@ impl World for RiddlenoteWorld {
     }
 
     fn book(&self) -> &typst::utils::LazyHash<FontBook> {
-        if let Some(ref vf) = self.vault_fonts {
-            // Merge into base_fonts isn't needed for typst when vault_fonts is empty;
-            // when vault fonts exist, base_fonts still serves embedded/system fonts.
-            let _ = vf;
-        }
-        self.base_fonts.book()
+        self.fonts.book()
     }
 
     fn main(&self) -> FileId {
@@ -436,14 +429,7 @@ impl World for RiddlenoteWorld {
     }
 
     fn font(&self, index: usize) -> Option<typst::text::Font> {
-        if let Some(ref vf) = self.vault_fonts {
-            if index < self.vault_font_count {
-                if let Some(f) = vf.font(index) {
-                    return Some(f);
-                }
-            }
-        }
-        self.base_fonts.font(index)
+        self.fonts.font(index)
     }
 
     fn today(&self, offset: Option<Duration>) -> Option<Datetime> {

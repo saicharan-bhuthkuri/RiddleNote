@@ -213,15 +213,25 @@ export function subscribePreviewInvalidation(
   };
 }
 
+import { isWindowsPath, joinVaultPath, normalizeFsPath } from "$lib/sync/paths";
+
 /** Forward vault-fs-changed paths (absolute) so live embeds/previews whose
  *  target changed on disk re-render. Called by Workspace's fs listener. */
 export function notifyPreviewFileChanged(changedPaths: string[]) {
-  const normalized = changedPaths.map((p) => p.replace(/\\/g, "/"));
+  const normalized = changedPaths.map((p) => normalizeFsPath(p));
   for (const fn of [...previewFileListeners]) fn(normalized);
   pruneDisconnectedNoteListeners();
   for (const entry of [...noteEmbedListeners]) {
-    const abs = `${entry.vaultPath.replace(/\/+$/, "")}/${entry.notePath}`;
-    if (normalized.some((p) => p === abs || p.endsWith(`/${entry.notePath}`))) {
+    const abs = joinVaultPath(entry.vaultPath, entry.notePath);
+    const fold = isWindowsPath(abs);
+    const absCmp = fold ? abs.toLowerCase() : abs;
+    const suffixCmp = fold ? `/${entry.notePath.toLowerCase()}` : `/${entry.notePath}`;
+    if (
+      normalized.some((p) => {
+        const pCmp = fold ? p.toLowerCase() : p;
+        return pCmp === absCmp || pCmp.endsWith(suffixCmp);
+      })
+    ) {
       entry.refresh();
     }
   }

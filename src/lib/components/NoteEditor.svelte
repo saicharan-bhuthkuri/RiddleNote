@@ -707,13 +707,18 @@
       keyboardOpen = true;
       return;
     }
-    let lastHeight = viewport.height;
+    let restingHeight = Math.max(window.innerHeight, viewport.height);
     const update = () => {
       const height = viewport.height;
+      // Only grow restingHeight on orientation changes / taller viewport; compare
+      // against baseline so gradual animated IME resizes always flip keyboardOpen.
+      if (height > restingHeight) restingHeight = height;
+      if (Math.abs(window.innerHeight - restingHeight) > 200 && height >= window.innerHeight - 20) {
+        restingHeight = window.innerHeight;
+      }
       const wasOpen = keyboardOpen;
-      if (height < lastHeight - 80) keyboardOpen = true;
-      else if (height > lastHeight + 80) keyboardOpen = false;
-      lastHeight = height;
+      const delta = restingHeight - height;
+      keyboardOpen = delta > 100;
       const nextInset = Math.max(
         0,
         window.innerHeight - height - viewport.offsetTop
@@ -2596,7 +2601,9 @@
       class="rn-heading-sheet"
       role="menu"
       aria-label="Heading type"
-      style={`bottom: calc(env(safe-area-inset-bottom) + ${keyboardInset + 44}px)`}
+      style={keyboardInset > 0
+        ? `bottom: ${keyboardInset + 44}px`
+        : "bottom: calc(env(safe-area-inset-bottom) + 44px)"}
     >
       <button
         type="button"
@@ -2624,7 +2631,9 @@
       class="rn-format-ribbon rn-typst-ribbon"
       role="toolbar"
       aria-label="Typst formatting"
-      style={`bottom: calc(env(safe-area-inset-bottom) + ${keyboardInset}px)`}
+      style={keyboardInset > 0
+        ? `bottom: ${keyboardInset}px`
+        : "bottom: env(safe-area-inset-bottom)"}
     >
       <button
         type="button"
@@ -2758,7 +2767,9 @@
     class="rn-format-ribbon"
     role="toolbar"
     aria-label="Formatting"
-    style={`bottom: calc(env(safe-area-inset-bottom) + ${keyboardInset}px)`}
+    style={keyboardInset > 0
+      ? `bottom: ${keyboardInset}px`
+      : "bottom: env(safe-area-inset-bottom)"}
   >
     <button
       type="button"

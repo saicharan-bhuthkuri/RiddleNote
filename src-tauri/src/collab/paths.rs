@@ -26,7 +26,7 @@ use std::path::PathBuf;
 use super::types::{ShareEntry, ShareScope};
 
 pub fn clean_rel(path: &str) -> String {
-    path.trim_matches('/').replace('\\', "/")
+    riddlenote_sync::clean_rel(path)
 }
 
 pub fn local_root_for_share(share: &ShareEntry, local_node_id: &str) -> String {
@@ -57,15 +57,19 @@ pub fn effective_vault_scope_path(share: &ShareEntry, local_node_id: &str) -> St
 }
 
 pub fn share_base_dir(vault_path: &str, share: &ShareEntry, local_node_id: &str) -> Result<PathBuf, String> {
-    let root = PathBuf::from(vault_path)
-        .canonicalize()
-        .map_err(|e| format!("Invalid vault path \"{vault_path}\": {e}"))?;
+    let root = riddlenote_sync::normalize_fs_path(
+        &PathBuf::from(vault_path)
+            .canonicalize()
+            .map_err(|e| format!("Invalid vault path \"{vault_path}\": {e}"))?,
+    );
     let local_root = local_root_for_share(share, local_node_id);
-    Ok(if local_root.is_empty() {
-        root
+    if local_root.is_empty() {
+        Ok(root)
     } else {
-        root.join(&local_root)
-    })
+        let safe = riddlenote_sync::RelPath::parse(&local_root)
+            .map_err(|e| format!("Invalid share local_root \"{local_root}\": {e}"))?;
+        Ok(safe.join_onto(&root))
+    }
 }
 
 pub fn vault_rel_to_share_rel(

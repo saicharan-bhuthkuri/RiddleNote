@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 
 struct TempDb {
-    conn: Connection,
+    conn: Option<Connection>,
     path: PathBuf,
 }
 
@@ -26,12 +26,19 @@ impl TempDb {
         conn.pragma_update(None, "mmap_size", 0)?;
         conn.pragma_update(None, "journal_mode", "OFF")?;
         conn.pragma_update(None, "synchronous", "OFF")?;
-        Ok(TempDb { conn, path })
+        Ok(TempDb { conn: Some(conn), path })
+    }
+
+    fn conn(&self) -> &Connection {
+        self.conn.as_ref().expect("TempDb connection alive until drop")
     }
 }
 
 impl Drop for TempDb {
     fn drop(&mut self) {
+        // Close the SQLite handle BEFORE deleting the file so Windows sharing
+        // locks do not silently leak every temp DB into %TEMP%.
+        drop(self.conn.take());
         let _ = std::fs::remove_file(&self.path);
         let _ = std::fs::remove_file(format!("{}-wal", self.path.display()));
         let _ = std::fs::remove_file(format!("{}-shm", self.path.display()));
@@ -180,12 +187,12 @@ pub fn vault_query_tables(tables: &[TempTableInput], sql: &str, params: &[JsonVa
             continue;
         }
         let colsql = t.columns.iter().map(|c| qident(c)).collect::<Vec<_>>().join(",");
-        temp.conn.execute_batch(&format!(
+        temp.conn().execute_batch(&format!(
             "CREATE TABLE {}(\"_rn_row_id\" TEXT,{})", qident(&t.name), colsql))?;
         let ph = (0..=t.columns.len()).map(|_| "?").collect::<Vec<_>>().join(",");
-        let mut stmt = temp.conn.prepare(&format!(
+        let mut stmt = temp.conn().prepare(&format!(
             "INSERT INTO {} VALUES({ph})", qident(&t.name)))?;
-        temp.conn.execute_batch("BEGIN")?;
+        temp.conn().execute_batch("BEGIN")?;
         for (idx, row) in t.rows.iter().enumerate() {
             let vals: Vec<rusqlite::types::Value> = t.columns.iter().map(|c| {
                 let v = row.get(c).map(json_input_to_value).unwrap_or(Value::Null);
@@ -195,9 +202,9 @@ pub fn vault_query_tables(tables: &[TempTableInput], sql: &str, params: &[JsonVa
             all.extend(vals);
             stmt.execute(rusqlite::params_from_iter(all.iter()))?;
         }
-        temp.conn.execute_batch("COMMIT")?;
+        temp.conn().execute_batch("COMMIT")?;
     }
-    run_temp_query(&temp.conn, sql, params, 10_000)
+    run_temp_query(temp.conn(), sql, params, 10_000)
 }
 
 pub(super) fn strip_sql_literals(s: &str) -> String {
@@ -356,8 +363,8 @@ impl Database {
 
     pub fn query_with_limit(&self, sql: &str, params: &[JsonValue], max_rows: usize) -> DbResult<QueryResult> {
         let temp = TempDb::new()?;
-        self.materialize_all_into_temp(&temp.conn)?;
-        run_temp_query(&temp.conn, sql, params, max_rows)
+        self.materialize_all_into_temp(temp.conn())?;
+        run_temp_query(temp.conn(), sql, params, max_rows)
     }
 
     fn resolve_rows_via_temp(&self, table: &TableInfo, selection: &Option<SqlExpr>,
@@ -365,14 +372,14 @@ impl Database {
                              param_offset: usize) -> DbResult<Vec<String>> {
         let temp = TempDb::new()?;
         let fk_maps = self.fk_key_maps()?;
-        self.materialize_table_into_temp(&temp.conn, &table.table_id, &fk_maps)?;
+        self.materialize_table_into_temp(temp.conn(), &table.table_id, &fk_maps)?;
         let where_sql = match selection {
             Some(e) => format!(" WHERE {}", e),
             None => String::new(),
         };
         let sql = format!("SELECT \"_rn_row_id\" FROM {}{}", qident(&table.name), where_sql);
         let bind: &[JsonValue] = if bind_all { params_json } else { &params_json[param_offset.min(params_json.len())..] };
-        let res = run_temp_query(&temp.conn, &sql, bind, 1_000_000)?;
+        let res = run_temp_query(temp.conn(), &sql, bind, 1_000_000)?;
         let mut ids = Vec::new();
         for row in res.rows {
             if let Some(JsonValue::String(s)) = row.first() {

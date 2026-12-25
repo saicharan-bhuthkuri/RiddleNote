@@ -78,7 +78,11 @@ export function extractLinks(body: string): string[] {
   for (const match of text.matchAll(/!?\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+["'][^"']*["'])?\s*\)/g)) {
     const raw = match[1].trim();
     if (!raw || /^[a-z][a-z0-9+.-]*:/i.test(raw) || raw.startsWith("#")) continue;
-    links.push(decodeURIComponent(raw));
+    try {
+      links.push(decodeURIComponent(raw));
+    } catch {
+      links.push(raw);
+    }
   }
   return links;
 }

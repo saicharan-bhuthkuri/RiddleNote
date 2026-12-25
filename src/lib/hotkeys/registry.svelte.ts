@@ -148,8 +148,8 @@ export function normalizeHotkey(raw: string | undefined | null): string {
     if (token === "mod" || token === "cmdorctrl" || token === "commandorcontrol") {
       mod = true;
     } else if (token === "cmd" || token === "command" || token === "meta") {
-      if (IS_MAC) mod = true;
-      else ctrl = true;
+      // Treat cmd/meta as `mod` cross-platform so bindings like "cmd+k" match Ctrl+K on Windows.
+      mod = true;
     } else if (token === "ctrl" || token === "control") {
       if (IS_MAC) ctrl = true;
       else mod = true;
@@ -173,6 +173,9 @@ export function normalizeHotkey(raw: string | undefined | null): string {
 }
 
 export function eventToHotkey(e: KeyboardEvent): string {
+  // On European Windows keyboards, AltGr sets ctrlKey && altKey while typing
+  // characters such as @ { } [ ] \; never hijack them as mod+alt+* shortcuts.
+  if (e.getModifierState?.("AltGraph")) return "";
   let key = "";
   if (e.code?.startsWith("Key") && e.code.length === 4) {
     key = e.code.slice(3).toLowerCase();

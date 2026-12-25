@@ -299,8 +299,7 @@ export function buildVaultTables(index: VaultIndex | null): VaultTempTable[] {
 const createdDbPaths = new Map<string, Set<string>>();
 
 function normalizeDbCreateRel(raw: unknown): string {
-  const wanted = String(raw ?? "").trim().replace(/^\/+/, "");
-  if (!wanted) throw new Error("database path is required");
+  const wanted = normalizeVaultOutRel(raw);
   const withExt = wanted.toLowerCase().endsWith(".rdb") ? wanted : `${wanted}.rdb`;
   return withExt.includes("/") ? withExt : `.riddlenote/databases/${withExt}`;
 }

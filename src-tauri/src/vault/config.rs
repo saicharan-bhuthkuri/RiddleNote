@@ -109,7 +109,7 @@ pub(crate) fn load_config(app: &AppHandle) -> Result<AppConfig, String> {
 fn save_config(app: &AppHandle, cfg: &AppConfig) -> Result<(), String> {
     let path = config_path(app)?;
     let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
-    fs::write(path, json).map_err(|e| e.to_string())
+    riddlenote_sync::fs_atomic::write_bytes_atomic(&path, json.as_bytes()).map_err(|e| e.to_string())
 }
 
 fn upsert_recent_vault(cfg: &mut AppConfig, name: String, path: String) {
@@ -157,8 +157,8 @@ pub fn create_vault(
     seed_defaults: Option<bool>,
 ) -> Result<AppConfig, String> {
     let clean_name = name.trim();
-    if clean_name.is_empty() {
-        return Err("Vault name cannot be empty".to_string());
+    if let Err(e) = riddlenote_sync::paths::validate_segment(clean_name) {
+        return Err(format!("Invalid vault name: {e}"));
     }
 
     let base_dir = match parent_dir {
@@ -174,11 +174,11 @@ pub fn create_vault(
         fs::create_dir_all(vault_dir.join(".riddlenote")).map_err(|e| e.to_string())?;
     }
 
-    let canon = vault_dir
-        .canonicalize()
-        .map_err(|e| e.to_string())?
-        .to_string_lossy()
-        .to_string();
+    let canon = riddlenote_sync::normalize_fs_path(
+        &vault_dir.canonicalize().map_err(|e| e.to_string())?,
+    )
+    .to_string_lossy()
+    .to_string();
 
     let mut cfg = load_config(&app)?;
     upsert_recent_vault(&mut cfg, clean_name.to_string(), canon);
@@ -195,7 +195,7 @@ pub fn open_vault(app: AppHandle, path: String) -> Result<AppConfig, String> {
     if !p.exists() || !p.is_dir() {
         return Err("Selected vault path is not a directory".to_string());
     }
-    let canon = p.canonicalize().map_err(|e| e.to_string())?;
+    let canon = riddlenote_sync::normalize_fs_path(&p.canonicalize().map_err(|e| e.to_string())?);
     let name = canon
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
@@ -216,17 +216,33 @@ pub fn forget_vault(
     path: String,
     delete_files: Option<bool>,
 ) -> Result<AppConfig, String> {
+    use tauri::Manager as _;
+    let norm_path = riddlenote_sync::normalize_fs_path(std::path::Path::new(&path));
+    app.state::<crate::database::DatabasePool>().evict_under(&norm_path);
+    app.state::<crate::plugin_db::PluginDbPool>().evict_under(&norm_path);
+
     if delete_files.unwrap_or(false) {
         let parent = get_default_vault_parent(app.clone())?;
-        let target = PathBuf::from(&path);
-        let parent_path = PathBuf::from(&parent);
-        if target.starts_with(&parent_path) && target != parent_path && target.exists() {
-            fs::remove_dir_all(&target).map_err(|e| format!("Failed to delete vault: {e}"))?;
+        let parent_raw = PathBuf::from(&parent);
+        let target_cmp = std::fs::canonicalize(&norm_path)
+            .map(|p| riddlenote_sync::normalize_fs_path(&p))
+            .unwrap_or_else(|_| norm_path.clone());
+        let parent_cmp = std::fs::canonicalize(&parent_raw)
+            .map(|p| riddlenote_sync::normalize_fs_path(&p))
+            .unwrap_or(parent_raw);
+        if target_cmp.starts_with(&parent_cmp) && target_cmp != parent_cmp && target_cmp.exists() {
+            fs::remove_dir_all(&target_cmp).map_err(|e| format!("Failed to delete vault: {e}"))?;
         }
     }
     let mut cfg = load_config(&app)?;
-    cfg.recent_vaults.retain(|vault| vault.path != path);
-    if cfg.active_vault_path.as_deref() == Some(path.as_str()) {
+    cfg.recent_vaults.retain(|vault| {
+        riddlenote_sync::normalize_fs_path(std::path::Path::new(&vault.path)) != norm_path
+    });
+    if cfg
+        .active_vault_path
+        .as_deref()
+        .is_some_and(|a| riddlenote_sync::normalize_fs_path(std::path::Path::new(a)) == norm_path)
+    {
         cfg.active_vault_path = None;
         unwatch_vault(&app);
     }
@@ -236,7 +252,13 @@ pub fn forget_vault(
 
 #[tauri::command]
 pub fn close_vault(app: AppHandle) -> Result<AppConfig, String> {
+    use tauri::Manager as _;
     let mut cfg = load_config(&app)?;
+    if let Some(active) = cfg.active_vault_path.as_deref() {
+        let norm_active = riddlenote_sync::normalize_fs_path(std::path::Path::new(active));
+        app.state::<crate::database::DatabasePool>().evict_under(&norm_active);
+        app.state::<crate::plugin_db::PluginDbPool>().evict_under(&norm_active);
+    }
     cfg.active_vault_path = None;
     save_config(&app, &cfg)?;
     unwatch_vault(&app);
@@ -385,7 +407,11 @@ pub fn write_vault_settings(
 ) -> Result<(), String> {
     let path = vault_settings_path(&vault_path)?;
     let json = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
-    fs::write(path, json).map_err(|e| e.to_string())?;
-    crate::collab::notify_fs_change(&app, &vault_path);
+    riddlenote_sync::fs_atomic::write_bytes_atomic(&path, json.as_bytes()).map_err(|e| e.to_string())?;
+    // Only notify collab when the user actually has sync enabled and shares configured,
+    // preventing unnecessary Iroh node boot for offline-only vaults.
+    if load_config(&app).map(|c| c.sync.enabled).unwrap_or(false) {
+        crate::collab::notify_fs_change(&app, &vault_path);
+    }
     Ok(())
 }

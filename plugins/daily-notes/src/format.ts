@@ -65,6 +65,7 @@ export function formatDailyDate(date: Date, pattern: string): string {
 export function normalizeDailyNotePath(date: Date, format: string): string {
   const clean = (format || DEFAULT_DAILY_NOTES_SETTINGS.format)
     .trim()
+    .replace(/\\/g, "/")
     .replace(/^\/+/, "")
     .replace(/\/+$/, "");
   const formatted = formatDailyDate(date, clean || DEFAULT_DAILY_NOTES_SETTINGS.format);
@@ -72,7 +73,8 @@ export function normalizeDailyNotePath(date: Date, format: string): string {
 }
 
 export function dailyNoteTitleFromPath(relPath: string): string {
-  const base = relPath.split("/").pop() ?? relPath;
+  const norm = relPath.replace(/\\/g, "/");
+  const base = norm.split("/").pop() ?? norm;
   return base.endsWith(".md") ? base.slice(0, -3) : base;
 }
 
@@ -84,9 +86,9 @@ export function renderDailyTemplate(template: string, date: Date, relPath: strin
   return template
     .replace(/\{\{date:([^}]+)\}\}/g, (_, fmt: string) => formatDailyDate(date, fmt.trim()))
     .replace(/\{\{time:([^}]+)\}\}/g, (_, fmt: string) => formatDailyDate(date, fmt.trim()))
-    .replace(/\{\{date\}\}/g, defaultDate)
-    .replace(/\{\{time\}\}/g, defaultTime)
-    .replace(/\{\{title\}\}/g, title);
+    .replace(/\{\{date\}\}/g, () => defaultDate)
+    .replace(/\{\{time\}\}/g, () => defaultTime)
+    .replace(/\{\{title\}\}/g, () => title);
 }
 
 export function mergeDailyNotesSettings(

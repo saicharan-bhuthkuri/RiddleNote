@@ -8,7 +8,10 @@ export function isExternalUrl(url: string): boolean {
 
 export async function openExternalUrl(url: string): Promise<void> {
   const trimmed = url.trim();
-  if (!trimmed) return;
+  if (!trimmed || !isExternalUrl(trimmed)) {
+    console.warn("Blocked non-external URL scheme:", trimmed);
+    return;
+  }
   try {
     await openUrl(trimmed);
   } catch (err) {

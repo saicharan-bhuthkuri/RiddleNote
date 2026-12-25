@@ -2560,9 +2560,8 @@ export class TableWidget extends WidgetType {
         if (!plainText) {
           const html = data?.getData("text/html") ?? "";
           if (html) {
-            const tmp = document.createElement("div");
-            tmp.innerHTML = html;
-            plainText = tmp.textContent ?? "";
+            const parsed = new DOMParser().parseFromString(html, "text/html");
+            plainText = parsed.body.textContent ?? "";
           }
         }
         if (!plainText) return;

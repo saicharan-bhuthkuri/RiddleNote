@@ -16,9 +16,14 @@ fn plugins_root(vault_path: &str) -> PathBuf {
 
 fn is_safe_plugin_id(id: &str) -> bool {
     !id.is_empty()
+        && id != "."
+        && id != ".."
+        && !id.ends_with('.')
+        && !id.ends_with(' ')
         && !id.contains('/')
         && !id.contains('\\')
         && !id.contains("..")
+        && !riddlenote_sync::is_reserved_windows_name(id)
         && id.chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
@@ -50,8 +55,10 @@ fn entry_path_for(dir: &Path, manifest_json: &str) -> String {
         .ok()
         .and_then(|v| v.get("main").and_then(|m| m.as_str()).map(|s| s.to_string()))
         .unwrap_or_else(|| "main.js".to_string());
-    let clean = main_file.trim_start_matches(['/', '\\']);
-    dir.join(clean).to_string_lossy().to_string()
+    let safe = riddlenote_sync::RelPath::parse(&main_file)
+        .map(|p| p.as_str().to_string())
+        .unwrap_or_else(|_| "main.js".to_string());
+    dir.join(safe).to_string_lossy().to_string()
 }
 
 #[tauri::command]
@@ -92,8 +99,8 @@ pub fn list_plugin_manifests(vault_path: String) -> Result<Vec<DiscoveredPluginM
     Ok(out)
 }
 
-#[tauri::command]
-pub fn import_plugin_folder(
+fn import_plugin_folder_inner(
+    pool: Option<&crate::plugin_db::PluginDbPool>,
     vault_path: String,
     source_dir: String,
 ) -> Result<DiscoveredPluginManifest, String> {
@@ -122,18 +129,53 @@ pub fn import_plugin_folder(
         return Err(format!("Invalid plugin id \"{id}\""));
     }
 
-    let dst = plugins_root(&vault_path).join(id);
-    if dst.exists() {
-        fs::remove_dir_all(&dst)
-            .map_err(|e| format!("failed to replace existing plugin folder: {e}"))?;
+    let root = plugins_root(&vault_path);
+    fs::create_dir_all(&root).map_err(|e| format!("failed to create plugins dir: {e}"))?;
+    let dst = root.join(id);
+    let staging = root.join(format!(".{id}.rn-staging-{}", uuid::Uuid::now_v7()));
+    if let Err(e) = copy_dir_recursive(src, &staging) {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(e);
     }
-    copy_dir_recursive(src, &dst)?;
+    let local_dir = dst.join("local");
+    let staging_local = staging.join("local");
+    if let Some(p) = pool {
+        p.evict_under(&dst);
+    }
+    if local_dir.is_dir() && !staging_local.exists() {
+        let _ = fs::rename(&local_dir, &staging_local);
+    }
+    let backup = root.join(format!(".{id}.rn-bak-{}", uuid::Uuid::now_v7()));
+    let had_dst = dst.exists();
+    if had_dst {
+        fs::rename(&dst, &backup)
+            .map_err(|e| format!("failed to move previous plugin aside: {e}"))?;
+    }
+    if let Err(e) = fs::rename(&staging, &dst) {
+        if had_dst {
+            let _ = fs::rename(&backup, &dst);
+        }
+        let _ = fs::remove_dir_all(&staging);
+        return Err(format!("failed to activate imported plugin: {e}"));
+    }
+    if had_dst {
+        let _ = fs::remove_dir_all(&backup);
+    }
     let entry_abs_path = entry_path_for(&dst, &manifest_json);
     Ok(DiscoveredPluginManifest {
         folder_id: id.to_string(),
         manifest_json,
         entry_abs_path,
     })
+}
+
+#[tauri::command]
+pub fn import_plugin_folder(
+    pool: tauri::State<'_, crate::plugin_db::PluginDbPool>,
+    vault_path: String,
+    source_dir: String,
+) -> Result<DiscoveredPluginManifest, String> {
+    import_plugin_folder_inner(Some(&pool), vault_path, source_dir)
 }
 
 #[tauri::command]
@@ -145,24 +187,47 @@ pub fn read_plugin_file(
     if !is_safe_plugin_id(&plugin_id) {
         return Err(format!("Invalid plugin id \"{plugin_id}\""));
     }
-    let clean = rel_file.trim_start_matches(['/', '\\']);
-    if clean.is_empty() || clean.contains("..") || clean.contains('\\') {
-        return Err(format!("Invalid plugin file path \"{rel_file}\""));
+    let safe = riddlenote_sync::RelPath::parse(&rel_file)
+        .map_err(|_| format!("Invalid plugin file path \"{rel_file}\""))?;
+    let plugin_dir = plugins_root(&vault_path).join(&plugin_id);
+    let abs = safe.join_onto(&plugin_dir);
+    let canon_dir = plugin_dir
+        .canonicalize()
+        .map_err(|e| format!("failed to resolve plugin dir: {e}"))?;
+    let canon_abs = abs
+        .canonicalize()
+        .map_err(|e| format!("failed to read {}: {e}", abs.display()))?;
+    if !canon_abs.starts_with(&canon_dir) {
+        return Err(format!("Plugin file path escapes plugin directory: {rel_file}"));
     }
-    let abs = plugins_root(&vault_path).join(&plugin_id).join(clean);
-    fs::read_to_string(&abs).map_err(|e| format!("failed to read {}: {e}", abs.display()))
+    fs::read_to_string(&canon_abs).map_err(|e| format!("failed to read {}: {e}", canon_abs.display()))
 }
 
-#[tauri::command]
-pub fn remove_plugin_folder(vault_path: String, plugin_id: String) -> Result<(), String> {
+fn remove_plugin_folder_inner(
+    pool: Option<&crate::plugin_db::PluginDbPool>,
+    vault_path: String,
+    plugin_id: String,
+) -> Result<(), String> {
     if !is_safe_plugin_id(&plugin_id) {
         return Err(format!("Invalid plugin id \"{plugin_id}\""));
     }
     let dst = plugins_root(&vault_path).join(&plugin_id);
+    if let Some(p) = pool {
+        p.evict_under(&dst);
+    }
     if dst.exists() {
         fs::remove_dir_all(&dst).map_err(|e| format!("failed to remove plugin: {e}"))?;
     }
     Ok(())
+}
+
+#[tauri::command]
+pub fn remove_plugin_folder(
+    pool: tauri::State<'_, crate::plugin_db::PluginDbPool>,
+    vault_path: String,
+    plugin_id: String,
+) -> Result<(), String> {
+    remove_plugin_folder_inner(Some(&pool), vault_path, plugin_id)
 }
 
 #[cfg(test)]
@@ -190,7 +255,8 @@ mod tests {
         fs::write(src.join("main.js"), "export default {};").unwrap();
         fs::write(src.join("node_modules").join("skip.js"), "skip").unwrap();
 
-        let imported = import_plugin_folder(
+        let imported = import_plugin_folder_inner(
+            None,
             vault.to_string_lossy().to_string(),
             src.to_string_lossy().to_string(),
         )
@@ -204,7 +270,8 @@ mod tests {
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].folder_id, "my-plugin");
 
-        remove_plugin_folder(
+        remove_plugin_folder_inner(
+            None,
             vault.to_string_lossy().to_string(),
             "my-plugin".to_string(),
         )

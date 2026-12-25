@@ -25,24 +25,26 @@ import type { ShareEntry } from "$lib/types";
  * empty root means the whole vault; a path equal to the root maps to "".
  */
 
+import { cleanRel } from "$lib/sync/paths";
+
 /** Local root of a share: the owner uses the target, a receiver uses its mount. */
 export function shareLocalRoot(share: ShareEntry, localNodeId: string): string {
   if (share.scope === "file") {
     if (share.ownerNodeId && share.ownerNodeId === localNodeId) {
       return "";
     }
-    return (share.localRoot ?? "").replace(/^\/+|\/+$/g, "");
+    return cleanRel(share.localRoot ?? "");
   }
-  const target = share.targetPath.replace(/^\/+|\/+$/g, "");
+  const target = cleanRel(share.targetPath ?? "");
   if (share.ownerNodeId && share.ownerNodeId === localNodeId) {
     return target;
   }
-  const local = (share.localRoot ?? "").replace(/^\/+|\/+$/g, "");
+  const local = cleanRel(share.localRoot ?? "");
   return local || target;
 }
 
 export function cleanScopePath(p: string): string {
-  return (p ?? "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  return cleanRel(p ?? "");
 }
 
 export function effectiveShareScopePath(
@@ -69,7 +71,7 @@ export function shareRelativePath(
   relPath: string
 ): string {
   const root = shareLocalRoot(share, localNodeId);
-  const clean = relPath.replace(/^\/+|\/+$/g, "");
+  const clean = cleanRel(relPath ?? "");
   if (root && (clean === root || clean.startsWith(`${root}/`))) {
     return clean === root ? "" : clean.slice(root.length + 1);
   }
@@ -83,7 +85,7 @@ export function shareLocalPath(
   relPath: string
 ): string {
   const root = shareLocalRoot(share, localNodeId);
-  const clean = relPath.replace(/^\/+|\/+$/g, "");
+  const clean = cleanRel(relPath ?? "");
   if (!root) return clean;
   return clean ? `${root}/${clean}` : root;
 }

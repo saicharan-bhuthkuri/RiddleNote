@@ -62,8 +62,15 @@ pub fn apply_updates(doc: &Doc, updates: &[Vec<u8>]) -> (bool, Vec<u8>, String) 
     let (had_deletes, had_inserts) = {
         let mut txn = doc.transact_mut();
         for bytes in updates {
-            if let Ok(u) = Update::decode_v1(bytes) {
-                let _ = txn.apply_update(u);
+            match Update::decode_v1(bytes) {
+                Ok(u) => {
+                    if let Err(e) = txn.apply_update(u) {
+                        eprintln!("[collab/crdt] failed to apply update: {e}");
+                    }
+                }
+                Err(e) => {
+                    eprintln!("[collab/crdt] failed to decode update: {e}");
+                }
             }
         }
         (!txn.delete_set().is_empty(), !txn.insert_set().is_empty())

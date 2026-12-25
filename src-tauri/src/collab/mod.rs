@@ -238,27 +238,10 @@ impl ProtocolHandler for SyncProtocolHandler {
 }
 
 pub(super) fn load_or_create_secret_key_in(dir: &std::path::Path) -> Result<SecretKey, String> {
-    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let key_path = dir.join("iroh_secret.key");
-    if key_path.exists() {
-        let bytes = fs::read(&key_path).map_err(|e| e.to_string())?;
-        if bytes.len() == 32 {
-            let mut arr = [0u8; 32];
-            arr.copy_from_slice(&bytes);
-            return Ok(SecretKey::from_bytes(&arr));
-        }
-    }
-    let mut seed = [0u8; 32];
-    let mut rng_hash = blake3::Hasher::new();
-    rng_hash.update(&now_unix_secs().to_le_bytes());
-    rng_hash.update(&std::process::id().to_le_bytes());
-    if let Ok(d) = SystemTime::now().duration_since(UNIX_EPOCH) {
-        rng_hash.update(&d.subsec_nanos().to_le_bytes());
-    }
-    seed.copy_from_slice(rng_hash.finalize().as_bytes());
-    let key = SecretKey::from_bytes(&seed);
-    fs::write(&key_path, key.to_bytes()).map_err(|e| e.to_string())?;
-    Ok(key)
+    let arr = riddlenote_sync::auth::load_or_create_secret_key_bytes(&key_path)
+        .map_err(|e| e.to_string())?;
+    Ok(SecretKey::from_bytes(&arr))
 }
 
 fn load_or_create_secret_key(app: &AppHandle) -> Result<SecretKey, String> {

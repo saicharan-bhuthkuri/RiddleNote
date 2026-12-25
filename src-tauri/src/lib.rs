@@ -68,12 +68,13 @@ struct FileMetadata {
 
 #[tauri::command]
 fn get_file_metadata(vault_path: String, rel_path: String) -> Result<FileMetadata, String> {
-    let abs = std::path::Path::new(&vault_path).join(&rel_path);
+    let abs = crate::vault::resolve_scoped_path(&vault_path, &rel_path)?;
+    let norm_rel = riddlenote_sync::clean_rel(&rel_path);
     let meta = std::fs::metadata(&abs).map_err(|e| e.to_string())?;
     let name = abs
         .file_name()
         .and_then(|s| s.to_str())
-        .unwrap_or(&rel_path)
+        .unwrap_or(&norm_rel)
         .to_string();
     let to_ms = |r: std::io::Result<std::time::SystemTime>| -> Option<u64> {
         r.ok()
@@ -89,13 +90,14 @@ fn get_file_metadata(vault_path: String, rel_path: String) -> Result<FileMetadat
 
     let collab = crate::collab::store::load_collab_file(&vault_path).unwrap_or_default();
     let matched_share = collab.shares.iter().find(|s| {
-        s.target_path.is_empty()
-            || rel_path == s.target_path
-            || rel_path.starts_with(&format!("{}/", s.target_path))
+        let target = riddlenote_sync::clean_rel(&s.target_path);
+        target.is_empty()
+            || norm_rel == target
+            || norm_rel.starts_with(&format!("{target}/"))
     });
     let (share_id, owner_node_id, peer_count, last_synced_hash) = if let Some(s) = matched_share {
         let sync_state = crate::collab::store::load_docs_sync_state(&vault_path);
-        let key = format!("{}|{}", s.id, rel_path);
+        let key = format!("{}|{}", s.id, norm_rel);
         let hash = sync_state
             .published_crdt_hashes
             .get(&key)
@@ -114,8 +116,8 @@ fn get_file_metadata(vault_path: String, rel_path: String) -> Result<FileMetadat
 
     Ok(FileMetadata {
         name,
-        rel_path,
-        abs_path: abs.to_string_lossy().to_string(),
+        rel_path: norm_rel,
+        abs_path: riddlenote_sync::normalize_fs_path(&abs).to_string_lossy().to_string(),
         is_dir,
         size_bytes: meta.len(),
         modified_ms: to_ms(meta.modified()),
@@ -134,8 +136,14 @@ fn open_folder(app: tauri::AppHandle, path: String) -> Result<(), String> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         use tauri_plugin_opener::OpenerExt;
+        let p = std::path::Path::new(&path);
+        let canon = p.canonicalize().map_err(|e| format!("Invalid folder path: {e}"))?;
+        if !canon.is_dir() {
+            return Err("Refusing to open non-directory path".to_string());
+        }
+        let target = riddlenote_sync::normalize_fs_path(&canon);
         app.opener()
-            .open_path(path, None::<&str>)
+            .open_path(target.to_string_lossy().to_string(), None::<&str>)
             .map_err(|e| e.to_string())
     }
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -147,7 +155,7 @@ fn open_folder(app: tauri::AppHandle, path: String) -> Result<(), String> {
 
 #[tauri::command]
 fn toggle_devtools(window: tauri::WebviewWindow) {
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(all(debug_assertions, not(any(target_os = "android", target_os = "ios"))))]
     {
         if window.is_devtools_open() {
             window.close_devtools();
@@ -155,7 +163,7 @@ fn toggle_devtools(window: tauri::WebviewWindow) {
             window.open_devtools();
         }
     }
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(any(not(debug_assertions), target_os = "android", target_os = "ios"))]
     {
         let _ = window;
     }

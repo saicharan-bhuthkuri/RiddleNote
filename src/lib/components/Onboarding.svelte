@@ -62,7 +62,9 @@
   let error = $state("");
   let workingConfig = $state<AppConfig>(untrack(() => config));
 
-  onMount(async () => {
+  onMount(() => {
+    let disposed = false;
+    let unlistenOpenUrl: (() => void) | null = null;
     const captureInvite = (urls: string[]) => {
       for (const url of urls) {
         if (url.startsWith("riddlenote://invite")) {
@@ -71,31 +73,42 @@
         }
       }
     };
-    try {
-      const initial = await getDeepLinkUrls();
-      if (initial?.length) captureInvite(initial);
-      await onOpenUrl(captureInvite);
-    } catch {
-      // Deep-link plugin unavailable in plain browser dev mode.
-    }
-    try {
-      defaultParent = await getDefaultVaultParent();
-    } catch {
-      defaultParent = "";
-    }
-    try {
-      const payload = JSON.stringify({
-        nodeId: config.sync.localNodeId,
-        device: config.sync.deviceName,
-        protocol: "riddlenote-iroh-v1",
-      });
-      qrDataUrl = await QRCode.toDataURL(payload, {
-        width: 240,
-        margin: 1,
-      });
-    } catch {
-      qrDataUrl = "";
-    }
+    void (async () => {
+      try {
+        const initial = await getDeepLinkUrls();
+        if (!disposed && initial?.length) captureInvite(initial);
+        const unlisten = await onOpenUrl(captureInvite);
+        if (disposed) unlisten();
+        else unlistenOpenUrl = unlisten;
+      } catch {
+        // Deep-link plugin unavailable in plain browser dev mode.
+      }
+      try {
+        const parent = await getDefaultVaultParent();
+        if (!disposed) defaultParent = parent;
+      } catch {
+        if (!disposed) defaultParent = "";
+      }
+      try {
+        const payload = JSON.stringify({
+          nodeId: config.sync.localNodeId,
+          device: config.sync.deviceName,
+          protocol: "riddlenote-iroh-v1",
+        });
+        const dataUrl = await QRCode.toDataURL(payload, {
+          width: 240,
+          margin: 1,
+        });
+        if (!disposed) qrDataUrl = dataUrl;
+      } catch {
+        if (!disposed) qrDataUrl = "";
+      }
+    })();
+    return () => {
+      disposed = true;
+      unlistenOpenUrl?.();
+      unlistenOpenUrl = null;
+    };
   });
 
   async function chooseParentDir() {

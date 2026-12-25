@@ -202,6 +202,8 @@ impl Database {
                 "SELECT COUNT(*) FROM _rn_applied_bundles WHERE bundle=?1",
                 params![bundle.bundle_id], |r| r.get(0))?;
             if already > 0 {
+                // Drain redelivered already-applied bundles so `_rn_inbox` cannot grow unbounded.
+                self.conn.execute("DELETE FROM _rn_inbox WHERE bundle=?1", params![bundle.bundle_id])?;
                 return Ok(false);
             }
             let mut origins: BTreeSet<String> = BTreeSet::new();

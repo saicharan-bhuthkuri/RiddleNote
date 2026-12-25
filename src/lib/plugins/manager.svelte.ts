@@ -277,6 +277,23 @@ class PluginManager {
           const disposers: Array<() => void> = [];
           const ctx = this.buildContext(pluginId, disposers);
           await mod.activate?.(ctx);
+          // Re-check enabled state after async activate() so disabling a plugin
+          // mid-activation tears it down cleanly instead of registering it live.
+          if (!this.isEnabled(pluginId)) {
+            for (const dispose of disposers) {
+              try {
+                dispose();
+              } catch {
+                // ignore cleanup failure
+              }
+            }
+            try {
+              await mod.deactivate?.();
+            } catch {
+              // ignore cleanup failure
+            }
+            return null;
+          }
           const rt: LoadedRuntime = {
             module: mod,
             ctx,

@@ -43,7 +43,7 @@ export async function renderMermaidInto(
     mermaid.initialize({
       startOnLoad: false,
       theme,
-      securityLevel: "loose",
+      securityLevel: "strict",
     });
     initializedTheme = theme;
   }

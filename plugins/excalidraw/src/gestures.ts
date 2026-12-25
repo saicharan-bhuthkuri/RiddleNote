@@ -704,11 +704,15 @@ export function attachExcalidrawGestures({
 
     if (wasQuickTap) {
       // Wait one tick so Excalidraw finishes committing the tap dot before we remove it.
-      setTimeout(() => {
+      if (quickTapTimer) clearTimeout(quickTapTimer);
+      quickTapTimer = setTimeout(() => {
+        quickTapTimer = null;
         tryQuickTapSelect(tapX, tapY, beforeIds);
       }, 20);
     }
   };
+
+  let quickTapTimer: ReturnType<typeof setTimeout> | null = null;
 
   hostEl.addEventListener("touchstart", onTouchStart, { capture: true, passive: true });
   hostEl.addEventListener("touchmove", onTouchMove, { capture: true, passive: true });
@@ -724,6 +728,10 @@ export function attachExcalidrawGestures({
     if (undoTimer) {
       clearTimeout(undoTimer);
       undoTimer = null;
+    }
+    if (quickTapTimer) {
+      clearTimeout(quickTapTimer);
+      quickTapTimer = null;
     }
     cancelResizeRaf();
     activeResize = null;

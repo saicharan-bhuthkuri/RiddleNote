@@ -1,21 +1,17 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# Keep RiddleNote activity & reflectively registered Tauri plugins intact under R8/ProGuard.
+-keepattributes *Annotation*,Signature,SourceFile,LineNumberTable
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+-keep class com.snauts.riddlenote.MainActivity { *; }
+-keep class com.snauts.riddlenote.StatusBarPlugin { *; }
+-keep class com.snauts.riddlenote.StoragePermissionPlugin { *; }
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+-keep @app.tauri.annotation.TauriPlugin class * {
+    public <init>(...);
+    @app.tauri.annotation.Command public *;
+    @app.tauri.annotation.ActivityCallback public *;
+    @app.tauri.annotation.PermissionCallback public *;
+}
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+-keep class app.tauri.** { *; }
+-keep class kotlin.Metadata { *; }
+-dontwarn app.tauri.**

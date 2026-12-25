@@ -160,12 +160,11 @@ pub fn apply_json_diff(doc: &Doc, next_json: &str) -> bool {
     after != before
 }
 
-/// Serialize `doc`'s `Y.Map("root")` back into valid pretty-printed JSON.
 pub fn json_doc_to_string(doc: &Doc) -> Option<String> {
-    let txn = doc.transact();
-    let root = txn.get_map("root")?;
-    let val = read_map_to_json(&txn, &root);
-    serde_json::to_string_pretty(&val).ok()
+    riddlenote_sync::json_crdt::json_doc_to_string_with_roots(
+        doc,
+        &["root", "excalidraw-elements"],
+    )
 }
 
 #[cfg(test)]

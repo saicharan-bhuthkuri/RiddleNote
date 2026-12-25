@@ -22,9 +22,7 @@ pub fn now_unix_ms() -> u64 {
 }
 
 pub fn next_op_id(prefix: &str) -> String {
-    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    format!("{prefix}-{}-{seq}", now_unix_secs())
+    riddlenote_sync::next_op_id(prefix)
 }
 
 pub fn is_text_rel_path(rel_path: &str) -> bool {
@@ -418,7 +416,7 @@ pub fn load_collab_file(vault_path: &str) -> Result<CollabFileState, String> {
 pub fn save_collab_file(vault_path: &str, state: &CollabFileState) -> Result<(), String> {
     let path = collab_file_path(vault_path)?;
     let json = serde_json::to_string_pretty(state).map_err(|e| e.to_string())?;
-    fs::write(&path, json).map_err(|e| e.to_string())
+    riddlenote_sync::fs_atomic::write_bytes_atomic(&path, json.as_bytes()).map_err(|e| e.to_string())
 }
 
 pub fn docs_sync_state_path(vault_path: &str) -> Result<PathBuf, String> {
@@ -466,12 +464,11 @@ pub fn append_sync_log(vault_path: &str, line: &str) {
     if let Ok(m) = fs::metadata(&path) {
         if m.len() > MAX_LOG_BYTES {
             if let Ok(existing) = fs::read_to_string(&path) {
-                let keep_from = existing.len() / 2;
-                let tail = existing[keep_from..]
-                    .find('\n')
-                    .map(|idx| &existing[keep_from + idx + 1..])
-                    .unwrap_or(&existing[keep_from..]);
-                let _ = fs::write(&path, tail);
+                let tail = riddlenote_sync::fs_atomic::utf8_safe_log_tail(
+                    &existing,
+                    (MAX_LOG_BYTES / 2) as usize,
+                );
+                let _ = riddlenote_sync::fs_atomic::write_bytes_atomic(&path, tail.as_bytes());
             }
         }
     }
@@ -486,12 +483,8 @@ pub fn append_sync_log(vault_path: &str, line: &str) {
 pub fn save_docs_sync_state(vault_path: &str, state: &DocsSyncLocalState) {
     if let Ok(path) = docs_sync_state_path(vault_path) {
         if let Ok(json) = serde_json::to_string_pretty(state) {
-            let tmp = path.with_extension("json.tmp");
-            if fs::write(&tmp, &json).is_ok() {
-                if fs::rename(&tmp, &path).is_err() {
-                    let _ = fs::remove_file(&tmp);
-                    let _ = fs::write(&path, &json);
-                }
+            if let Err(e) = riddlenote_sync::fs_atomic::write_bytes_atomic(&path, json.as_bytes()) {
+                eprintln!("[collab] failed to save collab-docs-state.json: {e}");
             }
         }
     }

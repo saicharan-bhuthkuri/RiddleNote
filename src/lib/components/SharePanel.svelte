@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { onDestroy, tick } from "svelte";
   import QRCode from "qrcode";
   import jsQR from "jsqr";
   import { Button } from "@ui-sdk/svelte/button";
@@ -254,47 +254,71 @@
   async function startScanner(target: "join" | "peer" = "join") {
     errorText = "";
     scanTarget = target;
+    if (!navigator.mediaDevices?.getUserMedia) {
+      errorText = "Camera scanning is unavailable in this environment.";
+      return;
+    }
+    let cancelled = false;
+    scanning = true;
     try {
-      mediaStream = await navigator.mediaDevices.getUserMedia({
+      const stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: "environment" },
       });
-      scanning = true;
-      await Promise.resolve();
-      if (videoEl) {
-        videoEl.srcObject = mediaStream;
-        await videoEl.play();
-        const canvas = document.createElement("canvas");
-        const ctx = canvas.getContext("2d");
-        const tick = () => {
-          if (!scanning || !videoEl || !ctx) return;
-          if (videoEl.readyState === videoEl.HAVE_ENOUGH_DATA) {
-            canvas.width = videoEl.videoWidth;
-            canvas.height = videoEl.videoHeight;
-            ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
-            const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-            const code = jsQR(imageData.data, imageData.width, imageData.height);
-            if (code?.data) {
-              const scanned = code.data.trim();
-              stopScanner();
-              if (scanTarget === "peer") {
-                const dev = parseDevicePayload(scanned);
-                if (dev) {
-                  newPeerKey = dev.nodeId;
-                  if (dev.name && !newPeerName.trim()) newPeerName = dev.name;
-                  void addPeer();
-                  return;
-                }
-              }
-              joinInput = scanned;
-              void handleJoinRaw();
-              return;
-            }
-          }
-          scanRaf = requestAnimationFrame(tick);
-        };
-        scanRaf = requestAnimationFrame(tick);
+      // If user closed the modal/stopped scanning while awaiting permission, release tracks immediately.
+      if (!scanning || cancelled) {
+        for (const t of stream.getTracks()) t.stop();
+        return;
       }
+      mediaStream = stream;
+      await tick();
+      if (!scanning || !videoEl) {
+        stopScanner();
+        return;
+      }
+      videoEl.srcObject = mediaStream;
+      await videoEl.play();
+      const canvas = document.createElement("canvas");
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      const MAX_SCAN_DIM = 640;
+      const SCAN_INTERVAL_MS = 150;
+      let lastScanAt = 0;
+      const scanTick = (ts: number) => {
+        if (!scanning || !videoEl || !ctx) return;
+        if (
+          videoEl.readyState === videoEl.HAVE_ENOUGH_DATA &&
+          ts - lastScanAt >= SCAN_INTERVAL_MS
+        ) {
+          lastScanAt = ts;
+          const vw = videoEl.videoWidth;
+          const vh = videoEl.videoHeight;
+          const scale = Math.min(1, MAX_SCAN_DIM / Math.max(vw, vh, 1));
+          canvas.width = Math.max(1, Math.round(vw * scale));
+          canvas.height = Math.max(1, Math.round(vh * scale));
+          ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+          const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+          const code = jsQR(imageData.data, imageData.width, imageData.height);
+          if (code?.data) {
+            const scanned = code.data.trim();
+            stopScanner();
+            if (scanTarget === "peer") {
+              const dev = parseDevicePayload(scanned);
+              if (dev) {
+                newPeerKey = dev.nodeId;
+                if (dev.name && !newPeerName.trim()) newPeerName = dev.name;
+                void addPeer();
+                return;
+              }
+            }
+            joinInput = scanned;
+            void handleJoinRaw();
+            return;
+          }
+        }
+        scanRaf = requestAnimationFrame(scanTick);
+      };
+      scanRaf = requestAnimationFrame(scanTick);
     } catch (err) {
+      cancelled = true;
       errorText = `Camera access denied or unavailable: ${String(err)}`;
       stopScanner();
     }

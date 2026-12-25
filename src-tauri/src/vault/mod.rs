@@ -9,7 +9,8 @@ use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+/// Also remove redundant `Component` import in vault/mod.rs.
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
@@ -74,7 +75,10 @@ pub fn watch_vault(app: &AppHandle, vault_path: &str) -> Result<(), String> {
     let state = app.state::<VaultWatcher>();
     let mut guard = state.inner.lock().map_err(|e| e.to_string())?;
 
-    if guard.as_ref().map(|(path, _)| path.as_str()) == Some(vault_path) {
+    if guard
+        .as_ref()
+        .is_some_and(|(path, _)| path.eq_ignore_ascii_case(vault_path))
+    {
         return Ok(());
     }
     *guard = None;
@@ -97,18 +101,21 @@ pub fn watch_vault(app: &AppHandle, vault_path: &str) -> Result<(), String> {
                 .iter()
                 .map(|p| p.to_string_lossy().to_string())
                 .collect();
+            if !paths.is_empty() && paths.iter().all(|p| is_metadata_path(p)) {
+                if paths.iter().any(|p| is_asset_style_path(p)) {
+                    let _ = app_handle.emit("vault-assets-changed", &paths);
+                }
+                return;
+            }
             if paths.iter().any(|p| is_asset_style_path(p)) {
                 let _ = app_handle.emit("vault-assets-changed", &paths);
-            }
-            if !paths.is_empty() && paths.iter().all(|p| is_metadata_path(p)) {
-                return;
             }
             let _ = app_handle.emit("vault-fs-changed", &paths);
             let external_change = paths.iter().any(|p| {
                 !is_metadata_path(p)
                     && !is_recently_written_locally(Path::new(p), std::time::Duration::from_secs(3))
             });
-            if external_change {
+            if external_change && crate::vault::load_config(&app_handle).map(|c| c.sync.enabled).unwrap_or(false) {
                 crate::collab::notify_fs_change(&app_handle, &watched_vp);
             }
         },
@@ -134,32 +141,23 @@ pub(crate) fn resolve_scoped_path(vault_root: &str, rel_path: &str) -> Result<Pa
     let root = PathBuf::from(vault_root)
         .canonicalize()
         .map_err(|e| format!("Invalid vault root: {e}"))?;
+    let safe_rel = riddlenote_sync::RelPath::parse(rel_path)
+        .map_err(|_| "Path escapes vault scope".to_string())?;
+    let joined = safe_rel.join_onto(&root);
 
-    let rel = Path::new(rel_path);
-    for comp in rel.components() {
-        match comp {
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+    for ancestor in joined.ancestors() {
+        if ancestor.exists() {
+            let canon_anc = ancestor.canonicalize().map_err(|e| e.to_string())?;
+            if !canon_anc.starts_with(&root) {
                 return Err("Path escapes vault scope".to_string());
             }
-            _ => {}
-        }
-    }
-
-    let joined = root.join(rel);
-    if joined.exists() {
-        let canon = joined.canonicalize().map_err(|e| e.to_string())?;
-        if !canon.starts_with(&root) {
-            return Err("Path escapes vault scope".to_string());
-        }
-        return Ok(canon);
-    }
-
-    if let Some(parent) = joined.parent() {
-        if parent.exists() {
-            let canon_parent = parent.canonicalize().map_err(|e| e.to_string())?;
-            if !canon_parent.starts_with(&root) {
-                return Err("Path escapes vault scope".to_string());
+            if ancestor == joined {
+                return Ok(canon_anc);
             }
+            if let Ok(tail) = joined.strip_prefix(ancestor) {
+                return Ok(canon_anc.join(tail));
+            }
+            break;
         }
     }
 
@@ -189,8 +187,18 @@ fn collect_entries(root: &Path, dir: &Path, out: &mut Vec<VaultEntry>) -> Result
         if name.starts_with('.') && !name.starts_with(".conflict.") {
             continue;
         }
+        let ft = match entry.file_type() {
+            Ok(ft) => ft,
+            Err(_) => continue,
+        };
+        if ft.is_symlink() {
+            continue;
+        }
         let path = entry.path();
-        let meta = entry.metadata().map_err(|e| e.to_string())?;
+        let meta = match entry.metadata() {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
         let is_dir = meta.is_dir();
         let rel = path
             .strip_prefix(root)
@@ -398,7 +406,8 @@ pub fn write_vault_file(
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     mark_recent_local_write(&target);
-    let res = fs::write(&target, content).map_err(|e| e.to_string());
+    let res = riddlenote_sync::fs_atomic::write_bytes_atomic(&target, content.as_bytes())
+        .map_err(|e| e.to_string());
     mark_recent_local_write(&target);
     res
 }
@@ -414,7 +423,8 @@ pub fn write_vault_binary_file(
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     mark_recent_local_write(&target);
-    let res = fs::write(&target, data).map_err(|e| e.to_string());
+    let res = riddlenote_sync::fs_atomic::write_bytes_atomic(&target, &data)
+        .map_err(|e| e.to_string());
     mark_recent_local_write(&target);
     res
 }
@@ -455,7 +465,7 @@ pub fn create_vault_entry(
 fn dedupe_top_level_paths(paths: &[String]) -> Vec<String> {
     let mut normalized: Vec<String> = paths
         .iter()
-        .map(|p| p.trim_matches('/').replace('\\', "/"))
+        .map(|p| riddlenote_sync::clean_rel(p))
         .filter(|p| !p.is_empty())
         .collect();
     normalized.sort_by_key(|p| p.len());
@@ -481,6 +491,8 @@ pub async fn delete_vault_entry(
     }
     let is_dir = target.is_dir();
     if is_dir {
+        app.state::<crate::database::DatabasePool>().evict_under(&target);
+        app.state::<crate::plugin_db::PluginDbPool>().evict_under(&target);
         fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
     } else {
         if rel_path.to_lowercase().ends_with(".rdb") {
@@ -507,6 +519,8 @@ pub async fn delete_vault_entries(
         }
         let is_dir = target.is_dir();
         if is_dir {
+            app.state::<crate::database::DatabasePool>().evict_under(&target);
+            app.state::<crate::plugin_db::PluginDbPool>().evict_under(&target);
             fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
         } else {
             if rel.to_lowercase().ends_with(".rdb") {
@@ -530,20 +544,42 @@ pub fn rename_vault_entry(
     old_rel: String,
     new_rel: String,
 ) -> Result<(), String> {
-    if new_rel == old_rel || new_rel.starts_with(&format!("{old_rel}/")) {
+    let old_clean = riddlenote_sync::clean_rel(&old_rel);
+    let new_clean = riddlenote_sync::clean_rel(&new_rel);
+    if new_clean == old_clean
+        || new_clean
+            .to_lowercase()
+            .starts_with(&format!("{}/", old_clean.to_lowercase()))
+    {
         return Err("Invalid target path".to_string());
     }
-    let src = resolve_scoped_path(&vault_path, &old_rel)?;
-    let dst = resolve_scoped_path(&vault_path, &new_rel)?;
-    if dst.exists() && !old_rel.eq_ignore_ascii_case(&new_rel) {
-        return Err(format!("Destination already exists: {new_rel}"));
+    let src = resolve_scoped_path(&vault_path, &old_clean)?;
+    let dst = resolve_scoped_path(&vault_path, &new_clean)?;
+    let same_entry = dst.exists()
+        && src.canonicalize().ok() == dst.canonicalize().ok();
+    if dst.exists() && !same_entry {
+        return Err(format!("Destination already exists: {new_clean}"));
     }
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let is_dir = src.is_dir();
-    fs::rename(src, dst).map_err(|e| e.to_string())?;
-    crate::collab::notify_local_rename(&app, &vault_path, &old_rel, &new_rel, is_dir);
+    app.state::<crate::database::DatabasePool>().evict_under(&src);
+    app.state::<crate::plugin_db::PluginDbPool>().evict_under(&src);
+    mark_recent_local_write(&src);
+    mark_recent_local_write(&dst);
+    if same_entry && old_clean.eq_ignore_ascii_case(&new_clean) {
+        let temp_name = format!(".rn-case-{}", uuid::Uuid::now_v7());
+        let tmp = dst.parent().unwrap_or_else(|| Path::new(".")).join(temp_name);
+        fs::rename(&src, &tmp).map_err(|e| e.to_string())?;
+        if let Err(e) = fs::rename(&tmp, &dst) {
+            let _ = fs::rename(&tmp, &src);
+            return Err(e.to_string());
+        }
+    } else {
+        fs::rename(&src, &dst).map_err(|e| e.to_string())?;
+    }
+    crate::collab::notify_local_rename(&app, &vault_path, &old_clean, &new_clean, is_dir);
     Ok(())
 }
 
@@ -595,7 +631,7 @@ pub fn copy_external_files(
     let root = PathBuf::from(&vault_path)
         .canonicalize()
         .map_err(|e| format!("Invalid vault path: {e}"))?;
-    let clean_dest = dest_dir.trim_matches('/').replace('\\', "/");
+    let clean_dest = riddlenote_sync::clean_rel(&dest_dir);
     let dest_path = if clean_dest.is_empty() {
         root.clone()
     } else {
@@ -647,7 +683,7 @@ pub fn import_file_bytes(
     let root = PathBuf::from(&vault_path)
         .canonicalize()
         .map_err(|e| format!("Invalid vault path: {e}"))?;
-    let clean_dest = dest_dir.trim_matches('/').replace('\\', "/");
+    let clean_dest = riddlenote_sync::clean_rel(&dest_dir);
     let dest_path = if clean_dest.is_empty() {
         root.clone()
     } else {
@@ -659,11 +695,13 @@ pub fn import_file_bytes(
     let file_name = Path::new(&name)
         .file_name()
         .and_then(|s| s.to_str())
-        .filter(|s| !s.is_empty() && *s != "." && *s != "..")
+        .filter(|s| riddlenote_sync::paths::validate_segment(s).is_ok())
         .ok_or_else(|| format!("Invalid file name: {name}"))?
         .to_string();
     let dest = unique_dest_path(&dest_path, &file_name);
-    std::fs::write(&dest, &bytes).map_err(|e| format!("Failed to write {file_name}: {e}"))?;
+    mark_recent_local_write(&dest);
+    riddlenote_sync::fs_atomic::write_bytes_atomic(&dest, &bytes)
+        .map_err(|e| format!("Failed to write {file_name}: {e}"))?;
     dest.strip_prefix(&root)
         .map(|rel| rel.to_string_lossy().replace('\\', "/"))
         .map_err(|_| "Imported file ended up outside the vault".to_string())
@@ -676,7 +714,7 @@ pub fn move_vault_entries(
     sources: Vec<String>,
     dest_dir: String,
 ) -> Result<Vec<MovedEntry>, String> {
-    let clean_dest = dest_dir.trim_matches('/').replace('\\', "/");
+    let clean_dest = riddlenote_sync::clean_rel(&dest_dir);
     if !clean_dest.is_empty() {
         let dest_path = resolve_scoped_path(&vault_path, &clean_dest)?;
         if !dest_path.is_dir() {
@@ -721,6 +759,10 @@ pub fn move_vault_entries(
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let is_dir = src.is_dir();
+        app.state::<crate::database::DatabasePool>().evict_under(&src);
+        app.state::<crate::plugin_db::PluginDbPool>().evict_under(&src);
+        mark_recent_local_write(&src);
+        mark_recent_local_write(&dst);
         fs::rename(src, dst).map_err(|e| e.to_string())?;
         crate::collab::notify_local_rename(&app, &vault_path, &old_rel, &new_rel, is_dir);
         moved.push(MovedEntry { old_rel, new_rel });

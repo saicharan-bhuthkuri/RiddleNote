@@ -528,44 +528,75 @@ impl CollabEngine {
             if seen_renames.contains(&op.id) {
                 continue;
             }
-            if !is_authorized_for_path(&share, sender_node, &op.old_path, true)
-                || !is_authorized_for_path(&share, sender_node, &op.new_path, true)
+            let Ok(safe_old) = riddlenote_sync::RelPath::parse(&op.old_path) else {
+                continue;
+            };
+            let Ok(safe_new) = riddlenote_sync::RelPath::parse(&op.new_path) else {
+                continue;
+            };
+            if !is_authorized_for_path(&share, sender_node, safe_old.as_str(), true)
+                || !is_authorized_for_path(&share, sender_node, safe_new.as_str(), true)
             {
                 continue;
             }
             seen_renames.insert(op.id.clone());
             local_sync_state.seen_rename_ids.push(op.id.clone());
 
-            let old_abs = base.join(&op.old_path);
-            let new_abs = base.join(&op.new_path);
+            let old_abs = safe_old.join_onto(&base);
+            let new_abs = safe_new.join_onto(&base);
             let mut handled = false;
-            if old_abs.exists() && !new_abs.exists() {
-                if let Some(parent) = new_abs.parent() {
-                    let _ = fs::create_dir_all(parent);
-                }
-                if fs::rename(&old_abs, &new_abs).is_ok() {
-                    disk_changed = true;
-                    updated_files.push(op.new_path.clone());
-                    applied_renames.push((
-                        share_rel_to_vault_rel(&share, &local_id, &op.old_path),
-                        share_rel_to_vault_rel(&share, &local_id, &op.new_path),
-                    ));
+            match riddlenote_sync::plan_rename(
+                safe_old.as_str(),
+                safe_new.as_str(),
+                old_abs.exists(),
+                new_abs.exists(),
+                cfg!(any(windows, target_os = "macos")),
+                &uuid::Uuid::now_v7().to_string(),
+            ) {
+                riddlenote_sync::RenamePlan::Noop => {
                     handled = true;
                 }
-            } else if old_abs.exists() && new_abs.exists() {
-                let removed = if op.is_dir {
-                    fs::remove_dir_all(&old_abs).is_ok()
-                } else {
-                    fs::remove_file(&old_abs).is_ok()
-                };
-                if removed {
-                    disk_changed = true;
-                    updated_files.push(op.new_path.clone());
-                    handled = true;
+                riddlenote_sync::RenamePlan::Direct => {
+                    if let Some(parent) = new_abs.parent() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                    host.mark_recent_local_write(&old_abs);
+                    host.mark_recent_local_write(&new_abs);
+                    if fs::rename(&old_abs, &new_abs).is_ok() {
+                        disk_changed = true;
+                        updated_files.push(safe_new.to_string());
+                        applied_renames.push((
+                            share_rel_to_vault_rel(&share, &local_id, safe_old.as_str()),
+                            share_rel_to_vault_rel(&share, &local_id, safe_new.as_str()),
+                        ));
+                        handled = true;
+                    }
                 }
-            } else {
-                // old_path is already absent locally; still tombstone and erase stale entries.
-                handled = true;
+                riddlenote_sync::RenamePlan::TwoStepCaseRename { temp_name } => {
+                    let temp_abs = old_abs
+                        .parent()
+                        .unwrap_or_else(|| std::path::Path::new("."))
+                        .join(temp_name);
+                    host.mark_recent_local_write(&old_abs);
+                    host.mark_recent_local_write(&new_abs);
+                    if fs::rename(&old_abs, &temp_abs).is_ok() {
+                        if fs::rename(&temp_abs, &new_abs).is_ok() {
+                            disk_changed = true;
+                            updated_files.push(safe_new.to_string());
+                            applied_renames.push((
+                                share_rel_to_vault_rel(&share, &local_id, safe_old.as_str()),
+                                share_rel_to_vault_rel(&share, &local_id, safe_new.as_str()),
+                            ));
+                            handled = true;
+                        } else {
+                            let _ = fs::rename(&temp_abs, &old_abs);
+                        }
+                    }
+                }
+                riddlenote_sync::RenamePlan::DestinationConflict => {
+                    // Never delete old_abs when a distinct file exists at new_abs!
+                    handled = false;
+                }
             }
             if handled {
                 add_local_delete_tombstone(

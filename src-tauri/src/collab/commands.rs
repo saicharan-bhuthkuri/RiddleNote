@@ -1210,7 +1210,7 @@ pub async fn collab_sync_now(
     }
     local_res.peers_contacted = local_res.peers_contacted.max(acked_peers);
 
-    if local_res.errors.is_empty() {
+    if local_res.errors.is_empty() && offline_peers.is_empty() {
         engine.gc_share_databases(&app, &vault_path, &share_id).await;
     }
 

@@ -63,14 +63,20 @@ impl CollabEngine {
                     };
                 };
                 let clean_p = clean_rel(&rel_path);
-                if let Ok(state) = load_collab_file(&vp) {
-                    if let Some(share) = state.shares.iter().find(|s| s.id == share_id) {
-                        if !is_authorized_for_path(share, remote_peer, &clean_p, false) {
-                            return SyncWireResponse::Error {
-                                message: "Not authorized".to_string(),
-                            };
-                        }
-                    }
+                let authorized = load_collab_file(&vp)
+                    .ok()
+                    .and_then(|state| {
+                        state
+                            .shares
+                            .iter()
+                            .find(|s| s.id == share_id)
+                            .map(|share| is_authorized_for_path(share, remote_peer, &clean_p, false))
+                    })
+                    .unwrap_or(false);
+                if !authorized {
+                    return SyncWireResponse::Error {
+                        message: "Not authorized".to_string(),
+                    };
                 }
                 let key = (vp, share_id, clean_p);
                 if let Some(doc) = self.inner.doc_registry.lock().await.get(&key) {
@@ -265,14 +271,17 @@ impl CollabEngine {
                 }
                 if let Some(vp) = vault_opt {
                     if let Ok(mut state) = load_collab_file(&vp) {
-                        let authorized_inviter = owner_node_id == remote_peer
-                            || peers.iter().any(|p| p.node_id == remote_peer)
-                            || state.outgoing_joins.iter().any(|j| {
-                                j.share_id == share_id
-                                    && (j.inviter_node_id == remote_peer
-                                        || j.owner_node_id == remote_peer)
-                            });
-                        if !authorized_inviter {
+                        let matching_join = state
+                            .outgoing_joins
+                            .iter()
+                            .find(|j| j.share_id == share_id);
+                        let verify_res = riddlenote_sync::auth::verify_join_notify_sender(
+                            remote_peer,
+                            effective_sender,
+                            matching_join.map(|j| j.inviter_node_id.as_str()),
+                            matching_join.map(|j| j.owner_node_id.as_str()),
+                        );
+                        if verify_res.is_err() {
                             return SyncWireResponse::Error {
                                 message: "Unauthorized share inviter".to_string(),
                             };

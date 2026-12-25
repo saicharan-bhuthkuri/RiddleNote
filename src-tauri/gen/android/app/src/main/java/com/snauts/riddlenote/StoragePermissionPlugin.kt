@@ -105,6 +105,17 @@ class StoragePermissionPlugin(private val activity: Activity) : Plugin(activity)
       return
     }
 
+    try {
+      val flags = (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) and
+        (result.data?.flags ?: (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION))
+      activity.contentResolver.takePersistableUriPermission(
+        uri,
+        if (flags != 0) flags else Intent.FLAG_GRANT_READ_URI_PERMISSION
+      )
+    } catch (_: SecurityException) {
+      // Some providers return non-persistable grants; continue when direct path is accessible.
+    }
+
     val resolved = resolveTreeUriToPath(uri)
     if (resolved == null) {
       invoke.reject("Please select a local device storage folder (cloud/virtual providers are not supported).")
@@ -164,26 +175,32 @@ class StoragePermissionPlugin(private val activity: Activity) : Plugin(activity)
 
   @Command
   fun writeContentUri(invoke: Invoke) {
-    try {
-      val args = invoke.getArgs()
-      val uriStr = args.getString("uri")
-      val dataB64 = args.getString("dataB64")
-      if (uriStr.isNullOrEmpty() || dataB64 == null) {
-        invoke.reject("Missing uri or dataB64")
-        return
-      }
-      val bytes = android.util.Base64.decode(dataB64, android.util.Base64.DEFAULT)
-      val uri = Uri.parse(uriStr)
-      val stream = activity.contentResolver.openOutputStream(uri, "wt")
-        ?: activity.contentResolver.openOutputStream(uri)
-        ?: run {
-          invoke.reject("Could not open output stream for $uriStr")
-          return
-        }
-      stream.use { it.write(bytes) }
-      invoke.resolve()
-    } catch (e: Exception) {
-      invoke.reject("Failed to write content URI: ${e.message}")
+    val args = invoke.getArgs()
+    val uriStr = args.getString("uri")
+    val dataB64 = args.getString("dataB64")
+    if (uriStr.isNullOrEmpty() || dataB64 == null) {
+      invoke.reject("Missing uri or dataB64")
+      return
     }
+    Thread {
+      try {
+        val bytes = android.util.Base64.decode(dataB64, android.util.Base64.DEFAULT)
+        val uri = Uri.parse(uriStr)
+        val stream = activity.contentResolver.openOutputStream(uri, "rwt")
+          ?: activity.contentResolver.openOutputStream(uri, "wt")
+          ?: activity.contentResolver.openOutputStream(uri)
+          ?: run {
+            invoke.reject("Could not open output stream for $uriStr")
+            return@Thread
+          }
+        stream.use {
+          it.write(bytes)
+          it.flush()
+        }
+        invoke.resolve()
+      } catch (e: Exception) {
+        invoke.reject("Failed to write content URI: ${e.message}")
+      }
+    }.start()
   }
 }

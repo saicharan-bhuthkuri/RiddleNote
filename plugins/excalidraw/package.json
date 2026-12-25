@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "vite build && mkdir -p ../../static/plugins/excalidraw && cp dist/manifest.json dist/main.js dist/styles.css ../../static/plugins/excalidraw/",
+    "build": "vite build && node ../../scripts/copy-plugin.mjs . ../../static/plugins/excalidraw",
     "dev": "vite build --watch",
     "check": "tsc --noEmit"
   },

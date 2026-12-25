@@ -89,9 +89,21 @@ impl DatabasePool {
     }
 
     pub fn evict(&self, path: &str) {
-        let target = canonical_key(path);
+        let target = riddlenote_sync::normalize_fs_path(&canonical_key(path));
         if let Ok(mut guard) = self.entries.lock() {
-            guard.retain(|(p, _), _| p != &target);
+            guard.retain(|(p, _), _| riddlenote_sync::normalize_fs_path(p) != target);
+        }
+    }
+
+    pub fn evict_under(&self, dir: &Path) {
+        let target = riddlenote_sync::normalize_fs_path(
+            &std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()),
+        );
+        if let Ok(mut guard) = self.entries.lock() {
+            guard.retain(|(p, _), _| {
+                let norm = riddlenote_sync::normalize_fs_path(p);
+                !norm.starts_with(&target)
+            });
         }
     }
 }

@@ -37,13 +37,6 @@ jobs:
           BUILD_DATE="$(date -u +'%Y-%m-%d')"
           VERSION="$(node -p "require('./src-tauri/tauri.conf.json').version")"
 
-          if gh release view nightly >/dev/null 2>&1; then
-            mapfile -t ASSETS < <(gh release view nightly --json assets --jq '.assets[].name')
-            for asset in "${ASSETS[@]}"; do
-              [ -n "$asset" ] && gh release delete-asset nightly "$asset" --yes
-            done
-          fi
-
           BODY="Automated manual nightly build of RiddleNote \`${VERSION}\` from commit \`${SHORT_SHA}\` (${BUILD_DATE} UTC)."
           if [ -n "$CUSTOM_NOTE" ]; then
             BODY="${BODY}"$'\n\n'"${CUSTOM_NOTE}"
@@ -144,7 +137,7 @@ jobs:
           section: utils
           maintainer: "RiddleNote <noreply@github.com>"
           description: "Local-first notes with P2P sync, databases, and Typst (nightly ${SHORT_SHA})"
-          homepage: "https://github.com/fayaz-modz/RiddleNote"
+          homepage: "https://github.com/saicharan-bhuthkuri/RiddleNote"
           license: MIT
           provides:
             - riddlenote
@@ -225,21 +218,25 @@ jobs:
         run: |
           SDKMANAGER=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | head -n 1)
           (yes || true) | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
-          "$SDKMANAGER" "platform-tools" "platforms;android-36" "build-tools;35.0.0" "ndk;27.2.12479018"
+          "$SDKMANAGER" "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018"
           echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
       - run: bun install --frozen-lockfile
       - name: Setup Android signing keystore
         if: env.HAS_KEYSTORE == 'true'
         env:
           HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
-          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/keystore.jks"
-          cat <<EOF > src-tauri/gen/android/keystore.properties
-          keyAlias=${{ secrets.ANDROID_KEY_ALIAS }}
-          keyPassword=${{ secrets.ANDROID_KEY_PASSWORD }}
-          storePassword=${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          storeFile=$RUNNER_TEMP/keystore.jks
-          EOF
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/keystore.jks"
+          {
+            printf 'keyAlias=%s\n' "$ANDROID_KEY_ALIAS"
+            printf 'keyPassword=%s\n' "$ANDROID_KEY_PASSWORD"
+            printf 'storePassword=%s\n' "$ANDROID_KEYSTORE_PASSWORD"
+            printf 'storeFile=%s\n' "$RUNNER_TEMP/keystore.jks"
+          } > src-tauri/gen/android/keystore.properties
       - name: Build Android arm64 APK
         run: bun run tauri android build --apk --target aarch64
       - uses: softprops/action-gh-release@v3

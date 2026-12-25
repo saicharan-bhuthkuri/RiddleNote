@@ -173,6 +173,15 @@ impl Database {
             apply_counter: 0,
         };
         db.reload_local_state()?;
+        // Never inherit another peer's node_id from a blob-synced `.rdb` file.
+        // Adopting the caller's device node_id guarantees disjoint (origin, seq)
+        // keys across peers while preserving the monotonic HLC timestamp.
+        let requested_node = node_id.trim();
+        if !create && !requested_node.is_empty() && db.node_id != requested_node {
+            db.node_id = requested_node.to_string();
+            db.next_seq = 1;
+            db.save_local_state()?;
+        }
         Ok(db)
     }
 
@@ -202,7 +211,8 @@ impl Database {
     }
 
     pub fn checkpoint(&self) -> DbResult<()> {
-        self.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get::<_, i64>(0).map(|_| ()))?;
+        // journal_mode=DELETE commits directly into the `.rdb` file; avoid
+        // issuing a redundant `PRAGMA wal_checkpoint(TRUNCATE)` on every write.
         Ok(())
     }
 

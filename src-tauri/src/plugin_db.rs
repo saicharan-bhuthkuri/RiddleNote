@@ -32,9 +32,14 @@ pub struct PluginDbExecResult {
 fn validate_segment(raw: &str, label: &str) -> Result<String, String> {
     let s = raw.trim();
     if s.is_empty()
+        || s == "."
+        || s == ".."
+        || s.ends_with('.')
+        || s.ends_with(' ')
         || s.contains("..")
         || s.contains('/')
         || s.contains('\\')
+        || riddlenote_sync::is_reserved_windows_name(s)
         || !s
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
@@ -42,6 +47,30 @@ fn validate_segment(raw: &str, label: &str) -> Result<String, String> {
         return Err(format!("Invalid {label}: {raw}"));
     }
     Ok(s.to_string())
+}
+
+fn validate_plugin_sql(sql: &str) -> Result<(), String> {
+    use sqlparser::dialect::SQLiteDialect;
+    use sqlparser::parser::Parser;
+
+    let stmts = Parser::parse_sql(&SQLiteDialect {}, sql)
+        .map_err(|e| format!("Invalid plugin SQL: {e}"))?;
+    for stmt in stmts {
+        let normalized = stmt.to_string().trim().to_ascii_uppercase();
+        let first_word = normalized.split_whitespace().next().unwrap_or("");
+        if matches!(first_word, "ATTACH" | "DETACH" | "PRAGMA") {
+            return Err(format!(
+                "Disallowed SQL statement '{first_word}' in plugin local database"
+            ));
+        }
+        if first_word == "VACUUM" && normalized.contains(" INTO ") {
+            return Err("VACUUM INTO is disallowed in plugin local database".to_string());
+        }
+        if normalized.contains("LOAD_EXTENSION(") || normalized.contains("LOAD_EXTENSION (") {
+            return Err("load_extension is disallowed in plugin local database".to_string());
+        }
+    }
+    Ok(())
 }
 
 pub fn plugin_local_db_path(vault_path: &str, plugin_id: &str, db_name: &str) -> Result<PathBuf, String> {
@@ -99,6 +128,16 @@ fn open_local_conn(path: &Path) -> Result<Connection, String> {
 }
 
 impl PluginDbPool {
+    pub fn evict_under(&self, dir: &Path) {
+        let target = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        if let Ok(mut guard) = self.conns.lock() {
+            guard.retain(|p, _| {
+                let canon = std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
+                !canon.starts_with(&target) && !p.starts_with(dir)
+            });
+        }
+    }
+
     fn with_conn<T>(
         &self,
         path: &Path,
@@ -129,6 +168,7 @@ pub fn plugin_local_db_query(
     params: Option<Vec<JsonValue>>,
 ) -> Result<PluginDbQueryResult, String> {
     let path = plugin_local_db_path(&vault_path, &plugin_id, db_name.as_deref().unwrap_or("data"))?;
+    validate_plugin_sql(&sql)?;
     let sql_params: Vec<SqlValue> = params
         .unwrap_or_default()
         .iter()
@@ -173,6 +213,7 @@ pub fn plugin_local_db_exec(
     params: Option<Vec<JsonValue>>,
 ) -> Result<PluginDbExecResult, String> {
     let path = plugin_local_db_path(&vault_path, &plugin_id, db_name.as_deref().unwrap_or("data"))?;
+    validate_plugin_sql(&sql)?;
     let sql_params: Vec<SqlValue> = params
         .unwrap_or_default()
         .iter()
@@ -198,6 +239,7 @@ pub fn plugin_local_db_batch(
     sql: String,
 ) -> Result<(), String> {
     let path = plugin_local_db_path(&vault_path, &plugin_id, db_name.as_deref().unwrap_or("data"))?;
+    validate_plugin_sql(&sql)?;
     pool.with_conn(&path, |conn| {
         conn.execute_batch(&sql).map_err(|e| e.to_string())
     })
@@ -219,7 +261,8 @@ mod tests {
         assert!(plugin_local_db_path(&vp, "ok-plugin", "../secret").is_err());
 
         let ok = plugin_local_db_path(&vp, "ok-plugin", "cache").unwrap();
-        assert!(ok.to_string_lossy().ends_with(".riddlenote/plugins/ok-plugin/local/cache.local.db"));
+        let ok_norm = ok.to_string_lossy().replace('\\', "/");
+        assert!(ok_norm.ends_with(".riddlenote/plugins/ok-plugin/local/cache.local.db"));
         let _ = fs::remove_dir_all(&dir);
     }
 

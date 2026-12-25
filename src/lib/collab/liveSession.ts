@@ -123,14 +123,15 @@ export function startLiveCollabSession(p: LiveSessionParams): () => void {
   awareness.on("update", syncRemoteCarets);
 
   void (async () => {
-    const beforeDoc = view.state.doc.toString();
-    const ok = await session.start(beforeDoc.replace(/\r\n/g, "\n"));
+    const beforeDoc = view.state.doc.toString().replace(/\r\n/g, "\n");
+    const ok = await session.start(beforeDoc);
     if (!ok || session.isStopped() || p.currentView() !== view) return;
 
-    const currentDoc = view.state.doc.toString();
+    const currentDoc = view.state.doc.toString().replace(/\r\n/g, "\n");
     let yRaw = ytext.toString();
     if (currentDoc !== beforeDoc) {
-      // User typed while openDoc was in flight: merge local delta onto Y.Text.
+      // User typed while openDoc was in flight: merge normalized local delta onto Y.Text
+      // so Windows CRLF lines never shift CRDT indices.
       const diff = computeMinimalDiff(beforeDoc, currentDoc);
       ydoc.transact(() => {
         if (diff.to > diff.from) ytext.delete(diff.from, diff.to - diff.from);

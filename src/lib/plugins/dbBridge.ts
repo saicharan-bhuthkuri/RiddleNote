@@ -15,8 +15,8 @@ export function createPluginDbApi(vaultPath: string, pluginId: string): PluginDb
             truncated: res.truncated,
           };
         },
-        async exec(sql: string, _params: unknown[] = []): Promise<PluginDbExecResult> {
-          const res = await dbExec(absPath, sql);
+        async exec(sql: string, params: unknown[] = []): Promise<PluginDbExecResult> {
+          const res = await dbExec(absPath, sql, params);
           return {
             changes: res.affected,
             lastInsertRowid: 0,

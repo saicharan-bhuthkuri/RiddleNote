@@ -33,12 +33,21 @@ export function ensureTypstPluginRegistered(): void {
   });
 }
 
+function detectDeviceProfile(): "desktop" | "mobile" | "tablet" {
+  if (typeof window === "undefined") return "desktop";
+  const w = window.innerWidth;
+  if (w > 0 && w <= 768) return "mobile";
+  if (w > 768 && w <= 1024) return "tablet";
+  return "desktop";
+}
+
 export async function getTypstPluginSettings(
-  vaultPath: string
+  vaultPath: string,
+  device: "desktop" | "mobile" | "tablet" = detectDeviceProfile()
 ): Promise<TypstPluginSettings> {
   if (!vaultPath) return { ...DEFAULT_TYPST_SETTINGS };
   try {
-    const raw = await loadPluginSettings(vaultPath, TYPST_PLUGIN_ID, "desktop");
+    const raw = await loadPluginSettings(vaultPath, TYPST_PLUGIN_ID, device);
     return {
       liveSplitPreview:
         typeof raw.liveSplitPreview === "boolean"
@@ -56,10 +65,11 @@ export async function getTypstPluginSettings(
 
 export async function setTypstLiveSplitPreview(
   vaultPath: string,
-  enabled: boolean
+  enabled: boolean,
+  device: "desktop" | "mobile" | "tablet" = detectDeviceProfile()
 ): Promise<void> {
   if (!vaultPath) return;
-  await savePluginSettings(vaultPath, TYPST_PLUGIN_ID, "desktop", {
+  await savePluginSettings(vaultPath, TYPST_PLUGIN_ID, device, {
     liveSplitPreview: enabled,
   });
   window.dispatchEvent(

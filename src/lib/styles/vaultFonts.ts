@@ -128,7 +128,7 @@ export async function loadVaultFonts(vaultPath: string): Promise<{
       const rewritten = rawCss.replace(
         /url\(\s*(['"]?)([^)'"]+)\1\s*\)/gi,
         (full, _quote: string, rawRef: string) => {
-          const cleanRef = rawRef.split(/[?#]/)[0].trim();
+          const cleanRef = rawRef.split(/[?#]/)[0].trim().replace(/\\/g, "/");
           const baseName = cleanRef.split("/").pop()?.toLowerCase() ?? "";
           const dataUrl = dataUrlMap.get(baseName);
           if (!dataUrl) return full;

@@ -16,6 +16,7 @@ declare global {
   }
 }
 
+let hostGeneration = 0;
 let hostInstalled = false;
 let unlistenConflict: (() => void) | null = null;
 
@@ -37,6 +38,7 @@ export function installPluginRuntimeHost(): () => void {
 
   if (!hostInstalled) {
     hostInstalled = true;
+    const myGen = ++hostGeneration;
     void listen<{
       vaultPath: string;
       shareId: string;
@@ -67,17 +69,27 @@ export function installPluginRuntimeHost(): () => void {
         if (result.action === "merged") {
           await writeVaultFile(vaultPath, relPath, dec.decode(result.bytes));
         }
-      } catch {
-        // Leave conflict-1.<name> copy untouched if plugin merge fails
+      } catch (err) {
+        console.warn("[plugins] onConflict handler failed:", err);
       } finally {
         lease.release();
       }
-    }).then((unlisten) => {
-      unlistenConflict = unlisten;
-    });
+    })
+      .then((unlisten) => {
+        if (myGen !== hostGeneration || !hostInstalled) {
+          unlisten();
+          return;
+        }
+        unlistenConflict = unlisten;
+      })
+      .catch((err) => {
+        console.error("[plugins] failed to listen for plugin-sync-conflict:", err);
+        if (myGen === hostGeneration) hostInstalled = false;
+      });
   }
 
   return () => {
+    hostGeneration += 1;
     unlistenConflict?.();
     unlistenConflict = null;
     hostInstalled = false;

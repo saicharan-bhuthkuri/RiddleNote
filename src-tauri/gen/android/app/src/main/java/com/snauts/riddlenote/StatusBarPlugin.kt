@@ -25,8 +25,8 @@ class StatusBarPlugin(private val activity: Activity) : Plugin(activity) {
       val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
       controller.isAppearanceLightStatusBars = !dark
       controller.isAppearanceLightNavigationBars = !dark
+      invoke.resolve(JSObject())
     }
-    invoke.resolve(JSObject())
   }
 
   @Command
@@ -41,7 +41,7 @@ class StatusBarPlugin(private val activity: Activity) : Plugin(activity) {
       } else {
         controller.show(WindowInsetsCompat.Type.systemBars())
       }
+      invoke.resolve(JSObject())
     }
-    invoke.resolve(JSObject())
   }
 }

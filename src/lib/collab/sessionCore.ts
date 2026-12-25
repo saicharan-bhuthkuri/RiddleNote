@@ -306,7 +306,7 @@ export function createShareLiveSession(opts: ShareLiveSessionOptions): ShareLive
   };
 
   const onDocUpdate = (update: Uint8Array, origin: unknown) => {
-    if (origin === "remote" || stopped) return;
+    if (origin === "remote" || origin === "external-reload" || stopped) return;
     sendUpdate(update);
   };
 

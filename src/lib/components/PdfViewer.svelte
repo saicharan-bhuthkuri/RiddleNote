@@ -251,13 +251,23 @@
     }
   }
 
+  const MAX_CACHED_PDF_PAGES = 24;
+
   async function loadPageImage(page: number, scale: number): Promise<void> {
     const key = `${page}@${scale.toFixed(2)}`;
     if (requestedImages.has(key) || pageImages[key]) return;
     requestedImages.add(key);
     try {
       const img = await pdfRenderPage(vaultPath, relPath, page, scale);
-      pageImages = { ...pageImages, [key]: img };
+      const nextImages: Record<string, typeof img> = { ...pageImages, [key]: img };
+      const keys = Object.keys(nextImages);
+      while (keys.length > MAX_CACHED_PDF_PAGES) {
+        const oldest = keys.shift();
+        if (!oldest) break;
+        delete nextImages[oldest];
+        requestedImages.delete(oldest);
+      }
+      pageImages = nextImages;
       if (!pageDims[page]) {
         const next = [...pageDims];
         next[page] = { w: img.widthPts, h: img.heightPts };

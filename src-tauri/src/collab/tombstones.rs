@@ -106,8 +106,14 @@ pub(crate) fn apply_delete_ack_to_tombstones(
     ack: &DocDeleteAck,
 ) -> DeleteAckOutcome {
     let idx = sync_state.local_delete_tombstones.iter().position(|t| {
-        t.share_id == ack.share_id
-            && ((!ack.op_id.is_empty() && t.op_id == ack.op_id) || t.rel_path == ack.rel_path)
+        if t.share_id != ack.share_id {
+            return false;
+        }
+        if !ack.op_id.is_empty() || !t.op_id.is_empty() {
+            !ack.op_id.is_empty() && t.op_id == ack.op_id
+        } else {
+            t.rel_path == ack.rel_path
+        }
     });
     let Some(idx) = idx else {
         return DeleteAckOutcome::NotFound;

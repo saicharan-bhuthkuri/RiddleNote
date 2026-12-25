@@ -1,4 +1,9 @@
+import { isWindowsPath, normalizeFsPath } from "$lib/sync/paths";
+
 export const SAVE_DEBOUNCE_MS = 1000;
+const MAX_SAVE_RETRIES = 5;
+const MAX_RETRY_BACKOFF_MS = 15_000;
+const LOCAL_WRITE_TTL_MS = 60_000;
 export const SELF_WRITE_WINDOW_MS = 1500;
 
 export interface TabDocRecord {
@@ -27,6 +32,13 @@ export class TabSaveState {
   private readonly inFlight = new Set<string>();
   private readonly queued = new Set<string>();
   private readonly lastLocalWrites = new Map<string, number>();
+  private readonly retryCounts = new Map<string, number>();
+
+  private pruneLocalWrites(now = Date.now()) {
+    for (const [k, ts] of this.lastLocalWrites) {
+      if (now - ts > LOCAL_WRITE_TTL_MS) this.lastLocalWrites.delete(k);
+    }
+  }
   private readonly pending = new Set<string>();
   private readonly flushers = new Map<string, Set<() => void>>();
 
@@ -130,12 +142,17 @@ export class TabSaveState {
 
     const contentToSave = target.content;
     this.inFlight.add(relPath);
-    this.lastLocalWrites.set(relPath, Date.now());
+    const now = Date.now();
+    this.pruneLocalWrites(now);
+    this.lastLocalWrites.set(relPath, now);
+    let succeeded = false;
     try {
       await adapters.writeFile(vaultPath, relPath, contentToSave);
       this.lastLocalWrites.set(relPath, Date.now());
+      this.retryCounts.delete(relPath);
       adapters.ackCollabDiskSaved?.(vaultPath, relPath, contentToSave);
       adapters.onSaved?.(vaultPath, relPath, contentToSave);
+      succeeded = true;
     } catch (err) {
       adapters.onError?.(relPath, err);
     } finally {
@@ -147,7 +164,16 @@ export class TabSaveState {
     const current = adapters.getTab(relPath);
     const stillDirty = Boolean(current?.dirty || this.pending.has(relPath));
     if (stillDirty && !this.timers.has(relPath)) {
-      if (needImmediateResave) {
+      if (!succeeded) {
+        // Bounded exponential backoff prevents infinite recursive retry loops
+        // on locked Windows files or full disks.
+        const attempts = (this.retryCounts.get(relPath) ?? 0) + 1;
+        this.retryCounts.set(relPath, attempts);
+        if (attempts <= MAX_SAVE_RETRIES) {
+          const delay = Math.min(SAVE_DEBOUNCE_MS * 2 ** (attempts - 1), MAX_RETRY_BACKOFF_MS);
+          this.schedule(relPath, delay, (rel) => void this.saveTab(rel, adapters));
+        }
+      } else if (needImmediateResave) {
         void this.saveTab(relPath, adapters);
       } else {
         this.schedule(relPath, SAVE_DEBOUNCE_MS, (rel) => void this.saveTab(rel, adapters));
@@ -170,11 +196,14 @@ export class TabSaveState {
     existingFiles: Set<string>
   ): boolean {
     if (paths.length === 0 || !vaultPath) return false;
-    const prefix = `${vaultPath.replace(/\\/g, "/").replace(/\/+$/, "")}/`;
+    const prefix = `${normalizeFsPath(vaultPath).replace(/\/+$/, "")}/`;
+    const fold = isWindowsPath(prefix);
+    const prefixCmp = fold ? prefix.toLowerCase() : prefix;
     const now = Date.now();
     return paths.every((rawPath) => {
-      const norm = rawPath.replace(/\\/g, "/");
-      if (!norm.startsWith(prefix)) return false;
+      const norm = normalizeFsPath(rawPath);
+      const normCmp = fold ? norm.toLowerCase() : norm;
+      if (!normCmp.startsWith(prefixCmp)) return false;
       const rel = norm.slice(prefix.length);
       if (!existingFiles.has(rel)) return false;
       if (this.inFlight.has(rel)) return true;

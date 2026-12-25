@@ -32,10 +32,16 @@ android {
                 val properties = Properties().apply {
                     keystorePropertiesFile.inputStream().use { load(it) }
                 }
-                keyAlias = properties.getProperty("keyAlias")
-                keyPassword = properties.getProperty("keyPassword")
-                storeFile = file(properties.getProperty("storeFile"))
-                storePassword = properties.getProperty("storePassword")
+                val aliasProp = properties.getProperty("keyAlias")
+                val keyPassProp = properties.getProperty("keyPassword")
+                val storePassProp = properties.getProperty("storePassword")
+                val storeFileProp = properties.getProperty("storeFile")
+                if (aliasProp != null && keyPassProp != null && storePassProp != null && storeFileProp != null) {
+                    keyAlias = aliasProp
+                    keyPassword = keyPassProp
+                    storePassword = storePassProp
+                    storeFile = rootProject.file(storeFileProp)
+                }
             }
         }
     }
@@ -68,8 +74,8 @@ android {
         }
     }
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_1_8
-        targetCompatibility = JavaVersion.VERSION_1_8
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
     }
     buildFeatures {
         buildConfig = true
@@ -78,7 +84,7 @@ android {
 
 kotlin {
     compilerOptions {
-        jvmTarget = JvmTarget.JVM_1_8
+        jvmTarget = JvmTarget.JVM_17
     }
 }
 

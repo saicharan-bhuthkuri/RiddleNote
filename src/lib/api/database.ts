@@ -73,8 +73,10 @@ export function dbNodeId(): string {
   return id;
 }
 
+import { joinVaultPath } from "$lib/sync/paths";
+
 export function dbAbsolutePath(vaultPath: string, relPath: string): string {
-  return `${vaultPath.replace(/\/$/, "")}/${relPath.replace(/^\//, "")}`;
+  return joinVaultPath(vaultPath, relPath);
 }
 
 // Every DatabaseGrid instance (main tab + note embeds) subscribes here so a

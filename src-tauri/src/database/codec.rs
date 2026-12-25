@@ -184,19 +184,21 @@ fn put_varint(out: &mut Vec<u8>, mut n: u64) {
     }
 }
 
-fn get_varint(buf: &[u8], i: &mut usize) -> u64 {
+fn get_varint(buf: &[u8], i: &mut usize) -> Option<u64> {
     let mut val: u64 = 0;
-    let mut shift = 0;
+    let mut shift = 0u32;
     loop {
-        let b = buf[*i];
+        let b = *buf.get(*i)?;
         *i += 1;
+        if shift >= 64 || (shift == 63 && (b & 0x7F) > 1) {
+            return None;
+        }
         val |= ((b & 0x7F) as u64) << shift;
         shift += 7;
         if b & 0x80 == 0 {
-            break;
+            return Some(val);
         }
     }
-    val
 }
 
 /// versions: ordinal -> token, with key -1 = deleted-flag token.
@@ -245,17 +247,28 @@ pub fn ver_decode(blob: &[u8], ncols: usize) -> (BTreeMap<i64, Token>, Token) {
     let mut deleted_tok = [0u8; 12];
     deleted_tok.copy_from_slice(&blob[12..24]);
     let mut i = 24usize;
-    let covered = get_varint(blob, &mut i) as usize;
-    let nover = get_varint(blob, &mut i) as usize;
+    let Some(covered_u64) = get_varint(blob, &mut i) else {
+        return ((0..ncols as i64).map(|o| (o, ZERO_TOKEN)).collect(), deleted_tok);
+    };
+    let Some(nover_u64) = get_varint(blob, &mut i) else {
+        return ((0..ncols as i64).map(|o| (o, ZERO_TOKEN)).collect(), deleted_tok);
+    };
+    let covered = covered_u64.min(ncols as u64) as usize;
+    let nover = nover_u64.min((blob.len().saturating_sub(i) / 13) as u64) as usize;
     let mut d: BTreeMap<i64, Token> = (0..ncols as i64)
         .map(|o| (o, if (o as usize) < covered { base } else { ZERO_TOKEN }))
         .collect();
     for _ in 0..nover {
-        let o = get_varint(blob, &mut i) as i64;
+        let Some(o_u64) = get_varint(blob, &mut i) else {
+            break;
+        };
+        let Some(slice) = blob.get(i..i + 12) else {
+            break;
+        };
         let mut t = [0u8; 12];
-        t.copy_from_slice(&blob[i..i + 12]);
+        t.copy_from_slice(slice);
         i += 12;
-        d.insert(o, t);
+        d.insert(o_u64 as i64, t);
     }
     (d, deleted_tok)
 }

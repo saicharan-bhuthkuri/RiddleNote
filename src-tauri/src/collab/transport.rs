@@ -816,37 +816,36 @@ impl CollabEngine {
                 let Some(vp) = vault_path else {
                     return;
                 };
-                if let Ok(state) = self.load_collab_file_hot(&vp).await {
-                    let Some(share) = state.shares.iter().find(|s| s.id == share_id) else {
-                        return;
-                    };
-                    if !is_authorized_for_path(share, &sender_id, &clean_p, true) {
-                        return;
+                let Ok(state) = self.load_collab_file_hot(&vp).await else {
+                    return;
+                };
+                let Some(share) = state.shares.iter().find(|s| s.id == share_id) else {
+                    return;
+                };
+                if !is_authorized_for_path(share, &sender_id, &clean_p, true) {
+                    return;
+                }
+                self.mark_peer_online(app, Some(&vp), &sender_id, Some((&share_id, &clean_p)))
+                    .await;
+                let did_change = match BASE64.decode(&update_b64) {
+                    Ok(bytes) => {
+                        let key = (vp.clone(), share_id.clone(), clean_p.clone());
+                        self.inner
+                            .doc_registry
+                            .lock()
+                            .await
+                            .apply_remote_updates(&key, &local_id, &[bytes])
+                            .0
                     }
-                    self.mark_peer_online(app, Some(&vp), &sender_id, Some((&share_id, &clean_p)))
-                        .await;
-                    let did_change;
-                    match BASE64.decode(&update_b64) {
-                        Ok(bytes) => {
-                            let key = (vp.clone(), share_id.clone(), clean_p.clone());
-                            did_change = self
-                                .inner
-                                .doc_registry
-                                .lock()
-                                .await
-                                .apply_remote_updates(&key, &local_id, &[bytes])
-                                .0;
-                        }
-                        Err(e) => {
-                            eprintln!(
-                                "[collab:rx] invalid DocUpdate base64 for {clean_p} from {sender_id}: {e}"
-                            );
-                            return;
-                        }
-                    }
-                    if !did_change {
+                    Err(e) => {
+                        eprintln!(
+                            "[collab:rx] invalid DocUpdate base64 for {clean_p} from {sender_id}: {e}"
+                        );
                         return;
                     }
+                };
+                if !did_change {
+                    return;
                 }
                 let _ = app.emit(
                     "collab-doc-update",
@@ -867,16 +866,19 @@ impl CollabEngine {
                 if sender_id == local_id {
                     return;
                 }
-                if let Some(ref vp) = vault_path {
-                    if let Ok(state) = self.load_collab_file_hot(vp).await {
-                        if let Some(share) = state.shares.iter().find(|s| s.id == share_id) {
-                            let allowed = sender_id == share.owner_node_id
-                                || share.peers.iter().any(|p| p.node_id == sender_id);
-                            if !allowed {
-                                return;
-                            }
-                        }
-                    }
+                let Some(ref vp) = vault_path else {
+                    return;
+                };
+                let Ok(state) = self.load_collab_file_hot(vp).await else {
+                    return;
+                };
+                let Some(share) = state.shares.iter().find(|s| s.id == share_id) else {
+                    return;
+                };
+                let allowed = sender_id == share.owner_node_id
+                    || share.peers.iter().any(|p| p.node_id == sender_id);
+                if !allowed {
+                    return;
                 }
                 let clean_p = clean_rel(&rel_path);
                 self.mark_peer_online(
@@ -905,16 +907,19 @@ impl CollabEngine {
                 if sender_id == local_id {
                     return;
                 }
-                if let Some(ref vp) = vault_path {
-                    if let Ok(state) = self.load_collab_file_hot(vp).await {
-                        if let Some(share) = state.shares.iter().find(|s| s.id == share_id) {
-                            let allowed = sender_id == share.owner_node_id
-                                || share.peers.iter().any(|p| p.node_id == sender_id);
-                            if !allowed {
-                                return;
-                            }
-                        }
-                    }
+                let Some(ref vp) = vault_path else {
+                    return;
+                };
+                let Ok(state) = self.load_collab_file_hot(vp).await else {
+                    return;
+                };
+                let Some(share) = state.shares.iter().find(|s| s.id == share_id) else {
+                    return;
+                };
+                let allowed = sender_id == share.owner_node_id
+                    || share.peers.iter().any(|p| p.node_id == sender_id);
+                if !allowed {
+                    return;
                 }
                 let clean_p = clean_rel(&rel_path);
                 self.mark_peer_online(
@@ -943,16 +948,19 @@ impl CollabEngine {
                 if sender_id == local_id {
                     return;
                 }
-                if let Some(ref vp) = vault_path {
-                    if let Ok(state) = load_collab_file(vp) {
-                        if let Some(share) = state.shares.iter().find(|s| s.id == share_id) {
-                            let allowed = sender_id == share.owner_node_id
-                                || share.peers.iter().any(|p| p.node_id == sender_id);
-                            if !allowed {
-                                return;
-                            }
-                        }
-                    }
+                let Some(ref vp) = vault_path else {
+                    return;
+                };
+                let Ok(state) = self.load_collab_file_hot(vp).await else {
+                    return;
+                };
+                let Some(share) = state.shares.iter().find(|s| s.id == share_id) else {
+                    return;
+                };
+                let allowed = sender_id == share.owner_node_id
+                    || share.peers.iter().any(|p| p.node_id == sender_id);
+                if !allowed {
+                    return;
                 }
                 let clean_p = clean_rel(&rel_path);
                 if !sender_name.trim().is_empty() {
@@ -1018,6 +1026,20 @@ impl CollabEngine {
                 seq,
             } => {
                 if sender_id == local_id {
+                    return;
+                }
+                let Some(ref vp) = vault_path else {
+                    return;
+                };
+                let Ok(state) = self.load_collab_file_hot(vp).await else {
+                    return;
+                };
+                let Some(share) = state.shares.iter().find(|s| s.id == share_id) else {
+                    return;
+                };
+                let allowed = sender_id == share.owner_node_id
+                    || share.peers.iter().any(|p| p.node_id == sender_id);
+                if !allowed {
                     return;
                 }
                 let clean_p = clean_rel(&rel_path);
