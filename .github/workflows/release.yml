@@ -78,6 +78,8 @@ jobs:
   android:
     needs: create-release
     runs-on: ubuntu-22.04
+    env:
+      HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -101,7 +103,6 @@ jobs:
       - name: Setup Android signing keystore
         if: env.HAS_KEYSTORE == 'true'
         env:
-          HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
@@ -128,6 +129,8 @@ jobs:
   ios:
     needs: create-release
     runs-on: macos-latest
+    env:
+      HAS_APPLE_KEY: ${{ secrets.APPLE_API_KEY != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -142,7 +145,6 @@ jobs:
       - name: Build signed iOS IPA
         if: env.HAS_APPLE_KEY == 'true'
         env:
-          HAS_APPLE_KEY: ${{ secrets.APPLE_API_KEY != '' }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
@@ -152,8 +154,6 @@ jobs:
           bun run tauri ios build -- --export-method app-store-connect
       - name: Build unsigned iOS IPA
         if: env.HAS_APPLE_KEY != 'true'
-        env:
-          HAS_APPLE_KEY: ${{ secrets.APPLE_API_KEY != '' }}
         run: |
           set -euo pipefail
           bun run tauri ios build -- --no-sign
